@@ -1,0 +1,19 @@
+[package]
+name = "rusttb-xaml"
+version = "1.0.0"
+edition = "2021"
+description = "RustTB: Windows 11 XAML gorev cubugu koprusu (explorer.exe icine yuklenir)"
+
+[lib]
+name = "rusttb_xaml"
+crate-type = ["cdylib"]
+
+[dependencies.windows-sys]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+]

@@ -1,0 +1,57 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            name: x64
+          - target: aarch64-pc-windows-msvc
+            name: arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust hedefini ekle
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Birim testleri
+        if: matrix.name == 'x64'
+        run: cargo test -p rusttb --release --target ${{ matrix.target }}
+
+      - name: XAML koprusu (DLL)
+        run: cargo build -p rusttb-xaml --release --target ${{ matrix.target }}
+
+      - name: RustTB (DLL gomulu tek exe)
+        shell: pwsh
+        run: |
+          $env:RUSTTB_XAML_DLL = "$PWD\target\${{ matrix.target }}\release\rusttb_xaml.dll"
+          cargo build -p rusttb --release --target ${{ matrix.target }}
+
+      - name: Paketle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\rusttb.exe" "dist\RustTB-${{ matrix.name }}.exe"
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustTB-${{ matrix.name }}
+          path: dist/RustTB-${{ matrix.name }}.exe
+
+      - name: Surum yayinla (v* etiketi)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/RustTB-${{ matrix.name }}.exe

@@ -1,0 +1,7 @@
+# VC++ calisma zamanini statik bagla: exe/DLL ek kurulum gerektirmesin
+# (DLL explorer.exe icine yuklendigi icin bu ozellikle onemli).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
