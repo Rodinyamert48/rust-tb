@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Yayinlanacak surum etiketi (orn. v1.0.0). Bos = sadece derle."
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -56,8 +61,23 @@ jobs:
           name: RustTB-${{ matrix.name }}
           path: dist/RustTB-${{ matrix.name }}.exe
 
-      - name: Surum yayinla (v* etiketi)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Surum yayinla
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: RustTB ${{ inputs.release_tag || github.ref_name }}
           files: dist/RustTB-${{ matrix.name }}.exe
+          body: |
+            ## RustTB — şeffaf görev çubuğu (Windows 10 / 11)
+
+            **İndirme:** çoğu bilgisayar için `RustTB-x64.exe`, ARM işlemcili cihazlar (Snapdragon vb.) için `RustTB-arm64.exe`.
+            Kurulum gerekmez: exe'yi çalıştırın, ayarlar penceresi açılır; uygulama saatin yanındaki tepside çalışır.
+
+            - Efektler: Opak, Şeffaf, Bulanık, Akrilik (renk + opaklık)
+            - Durumlar: Masaüstü, Pencere açık, Tam ekran pencere, Başlat / Arama
+            - Windows 11 XAML arka planını şeffaflaştırma, üst çizgiyi gizleme
+            - Görev çubuğu: hizalama, arama, birleştirme, görev görünümü, Widgets, otomatik gizleme, saniyeler, Windows ile başlat
+
+            Not: Explorer'a DLL yüklediği için bazı antivirüsler uyarı verebilir. Ayarlar: `%APPDATA%\RustTB\config.ini`.
