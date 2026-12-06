@@ -20,7 +20,13 @@ jobs:
           - target: aarch64-pc-windows-msvc
             name: arm64
     steps:
-      - uses: actions/checkout@v4
+      # Depo SHA-256 nesne bicimini kullaniyor; actions/checkout bunu
+      # desteklemedigi icin dogrudan git ile kopyaliyoruz.
+      - name: Kaynak kodu al
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch "$env:GITHUB_REF_NAME" "https://x-access-token:${{ github.token }}@github.com/$env:GITHUB_REPOSITORY.git" src
+          Get-ChildItem -Force src | Move-Item -Destination . -Force
 
       - name: Rust hedefini ekle
         run: rustup target add ${{ matrix.target }}
