@@ -1,110 +1,56 @@
 # RustTB
 
-Windows 10 / 11 için **Rust ile yazılmış**, çok düşük RAM kullanan şeffaf görev çubuğu uygulaması.
-TranslucentTB benzeri efektler + Windhawk tarzı görev çubuğu özelleştirmeleri, tek bir `.exe` içinde.
+Windows 11 görev çubuğu için canlı sahneler. Wallpaper Engine'in masaüstüne yaptığını görev çubuğuna yapar: arkasında animasyon, resim, GIF, video ya da müzik görselleştirmesi oynatır. Cam, simge, saat ve şekil ayarları da vardır.
 
-![simge](app/res/rusttb.ico)
+Tek dosyadır, kurulum gerektirmez. [Releases](https://github.com/Rodinyamert48/rust-tb/releases) sayfasından indirin: çoğu bilgisayar için `RustTB-x64.exe`, ARM işlemciler için `RustTB-arm64.exe`.
 
 ## Özellikler
 
-**Görünüm (her monitördeki görev çubuğu için ayrı ayrı)**
+- **Sahneler:** 21 canlı efekt (kutup ışığı, ateş, lav lambası, Matrix, kar, yağmur, yıldızlar…), düz renk, resim, GIF ve video. Üçü müzikle hareket eder.
+- **Sahne ayarları:** üç renk, hız, boyut, yoğunluk, opaklık, parlaklık, renk döngüsü, müziğe tepki, fare ışığı.
+- **Temalar:** 12 hazır tema, rastgele tema; kendi temanı kaydetme, içe ve dışa aktarma.
+- **Cam ve şekil:** saydam, bulanık, akrilik veya opak malzeme; yan/üst/alt boşluk, yuvarlak köşe, akan kenarlık.
+- **Simgeler:** boyut, aralık, opaklık, düğme zemini ve köşesi, çalışan uygulama göstergesinin rengi ve boyutu.
+- **Saat ve tepsi:** yazı rengi, boyutu, tipi; tarih, tepsi simgeleri, ağ/ses/pil ve saati gizleme.
+- **Davranış:** pencere ekranı kaplayınca ya da pildeyken duraklat, gizle veya Windows görünümüne dön. Tam ekranda sahne her zaman durur.
+- **Windows ayarları:** hizalama, arama, düğme birleştirme, görev görünümü, pencere öğeleri, saniye, otomatik gizleme, başlangıçta çalıştırma.
 
-| Durum | Ne zaman |
-|---|---|
-| Masaüstü | Varsayılan durum |
-| Pencere açık | Monitörde simge durumuna küçültülmemiş bir pencere varsa |
-| Tam ekran pencere | Monitörde ekranı kaplamış (maksimize) bir pencere varsa |
-| Başlat / Arama | Başlat menüsü veya Arama açıkken |
+Bir ayara sağ tıklamak onu varsayılana döndürür.
 
-Her durum için efekt: **Normal (Windows)**, **Opak**, **Şeffaf**, **Bulanık**, **Akrilik**,
-renk seçici ve opaklık kaydırıcısı. Değişiklikler anında uygulanır.
+## Nasıl çalışır
 
-**Windows 11**
-- XAML arka planını şeffaf yapma (22H2 ve sonrasında efektin görünmesi için gerekli)
-- Görev çubuğunun üst kenar çizgisini gizleme
+Görev çubuğunun opak zemini, Windows'un XAML tanılama arayüzüyle Explorer'a yüklenen küçük bir DLL ile saydamlaştırılır. Sahne, görev çubuğunun hemen arkasında duran ve tıklamaları geçiren bir pencereye çizilir. Sistem dosyaları değişmez. Uygulama kapanınca, çökse bile, görev çubuğu eski hâline döner.
 
-**Görev çubuğu özelleştirme (Windhawk benzeri)**
-- Hizalama: sol / orta
-- Arama: gizli / yalnızca simge / arama kutusu / simge ve etiket
-- Düğme birleştirme: her zaman / dolunca / asla
-- Görev görünümü düğmesi, Pencere öğeleri (Widgets), otomatik gizleme
-- Saatte saniye gösterme, "Masaüstünü göster" köşesi
-- Windows ile başlat
-- Tek tıkla Explorer'ı yeniden başlatma
+Explorer'a DLL yüklediği ve imzasız olduğu için SmartScreen ya da antivirüs uyarı verebilir.
 
-## Düşük RAM nasıl sağlanıyor?
+## Sınırlar
 
-- Arayüz çatısı yok: saf Win32 API (`windows-sys`), yerel kontroller.
-- Arka planda yalnızca gizli bir pencere, bir tepsi simgesi ve bir zamanlayıcı çalışır.
-- Pencere taraması yalnızca bir pencere olayı geldiğinde yapılır (WinEvent kancaları sadece bir bayrak kurar).
-- Ayarlar penceresi kapatıldığında tamamen yok edilir ve çalışma kümesi boşaltılır
-  (`SetProcessWorkingSetSize`). Ayarlar penceresinin sağ üstünde anlık RAM kullanımı görünür.
-- Release derlemesi: `opt-level = "z"`, LTO, `panic = "abort"`, sembol temizleme.
+- Yalnızca Windows 11. Büyük Windows güncellemeleri görev çubuğunun iç yapısını değiştirirse bazı ayarlar çalışmayabilir; ayarlar penceresinin sol altında kaç ayarın uygulandığı yazar.
+- Görev çubuğunun yüksekliği değiştirilemez.
+- Video, Media Foundation gerektirir (Windows "N" sürümlerinde Media Feature Pack).
 
-## Kullanım
+## Komut satırı
 
-1. [Actions](../../actions) sekmesinden son başarılı derlemenin `RustTB-x64` (veya ARM cihazlar için `RustTB-arm64`)
-   artefaktını indirin ya da aşağıdaki gibi kendiniz derleyin.
-2. `RustTB.exe`'yi çalıştırın. İlk açılışta ayarlar penceresi gelir.
-3. Sonrasında uygulama bildirim alanında (saatin yanında) çalışır:
-   - **Sol tık**: Ayarlar
-   - **Sağ tık**: Etkin / devre dışı, Explorer'ı yeniden başlat, Çıkış
+Uygulama çalışırken aynı exe komut iletir:
 
-Ayarlar `%APPDATA%\RustTB\config.ini` dosyasında tutulur. Çıkışta görev çubuğu Windows'un kendi görünümüne döner.
+```
+RustTB.exe --settings 2            ayarları belirli sayfada aç (0-5)
+RustTB.exe --preset 4              hazır temayı uygula
+RustTB.exe --set speed=80          tek ayarı değiştir
+RustTB.exe --load tema.rusttb      tüm ayarları dosyadan yükle
+RustTB.exe --status durum.txt      durumu dosyaya yaz
+RustTB.exe --exit                  kapat
+```
 
 ## Derleme
 
-Gereksinim: [Rust](https://rustup.rs) (stable) ve Windows'ta Visual Studio Build Tools (C++).
+Windows'ta `./build.ps1`; Linux'tan çapraz derleme için `./build.sh`.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1
-```
+| Klasör | İçerik |
+|---|---|
+| `engine` | Sahne motoru: efektler, GIF çözücü, spektrum, ayarlar, XAML kuralları. Windows'a bağımlı değildir. |
+| `app` | Uygulama: çizim iş parçacığı, medya, ses, ayarlar penceresi. |
+| `xaml` | Explorer'a yüklenen DLL. |
+| `ci` | Gerçek Windows'ta uçtan uca testler; her push'ta x64 ve ARM64 üzerinde çalışır. |
 
-Sonuç: `dist\RustTB.exe` (XAML köprüsü DLL'i exe'nin içine gömülüdür).
-
-Linux'tan çapraz derleme:
-
-```bash
-sudo apt install gcc-mingw-w64-x86-64
-```
-
-```bash
-rustup target add x86_64-pc-windows-gnu
-```
-
-```bash
-./build.sh
-```
-
-`RUSTTB_XAML_DLL` ortam değişkeni verilmeden derlenirse DLL gömülmez; bu durumda
-`rusttb_xaml.dll` dosyası exe ile aynı klasörde olmalıdır.
-
-## Proje yapısı
-
-```
-app/            RustTB.exe
-  src/main.rs     tepsi simgesi, zamanlayıcı, pencere olayları, uygulama durumu
-  src/taskbar.rs  SetWindowCompositionAttribute efektleri, maksimize/Başlat tespiti
-  src/ui.rs       ayarlar penceresi (Win32, DPI uyumlu)
-  src/tweaks.rs   kayıt defteri tabanlı görev çubuğu ayarları
-  src/xaml.rs     Windows 11 XAML köprüsünü Explorer'a yükleme
-  src/config.rs   ayar dosyası
-xaml/           rusttb_xaml.dll (Explorer içine yüklenen XAML köprüsü)
-```
-
-### Windows 11 XAML köprüsü nasıl çalışır?
-
-Windows 11 22H2+ görev çubuğunun arka planı XAML ile çizilir ve klasik bileşim efektlerini örter.
-RustTB, Microsoft'un XAML tanılama API'si (`InitializeXamlDiagnosticsEx`) ile küçük bir DLL'i
-Explorer'a yükler. DLL görsel ağaçta `Taskbar.TaskbarBackground` altındaki
-`BackgroundFill` / `BackgroundStroke` dikdörtgenlerini bulur ve dolgularını şeffaf yapar
-(TranslucentTB ve Windhawk da aynı yöntemi kullanır). Çıkışta değişiklikler geri alınır.
-
-## Bilinen sınırlamalar
-
-- Explorer'a DLL yükleme bazı antivirüs yazılımları tarafından şüpheli bulunabilir.
-- Windows'un yeni sürümlerinde "Pencere öğeleri" ayarı Windows tarafından korunur; bu durumda
-  RustTB uyarı verir ve ayarın Windows Ayarlar'dan değiştirilmesini önerir.
-- Bazı görev çubuğu ayarları için Explorer'ı yeniden başlatmak gerekebilir.
-- Farklı monitörlerde farklı durumlar olduğunda Windows 11 XAML arka planı tüm görev çubukları
-  için birlikte şeffaf yapılır.
+Tüm efektleri görmek için: `cargo run --release -p rusttb-engine --example sheet > efektler.ppm`

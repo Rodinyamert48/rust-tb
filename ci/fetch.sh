@@ -6,7 +6,7 @@ for i in $(seq 1 110); do
   [[ $s == completed* ]] && break; sleep 10
 done
 id=${s#* }
-gh api "$R/actions/runs/$id/jobs" --jq '.jobs[]|"\(.id)\t\(.name)\t\(.conclusion)\t\([.steps[]|select(.conclusion=="failure")|.name])"' | while IFS=$'\t' read -r j n c f; do
+gh api "$R/actions/runs/$id/jobs" --jq '.jobs[]|select(.conclusion!="skipped")|"\(.id)\t\(.name)\t\(.conclusion)\t\([.steps[]|select(.conclusion=="failure")|.name])"' | while IFS=$'\t' read -r j n c f; do
   k=$(echo "$n" | tr -c 'A-Za-z0-9\n' _); echo "== $k $c $f"
   gh api "$R/actions/jobs/$j/logs" > "$O/$k.log"
   python3 - "$O" "$k" <<'P'
