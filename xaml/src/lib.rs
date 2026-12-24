@@ -640,7 +640,7 @@ impl State {
         if let Some(a) = self.applied.remove(&k) {
             // Explorer (tema degisimi vb.) degeri geri yazmis olabilir.
             let mut cur: InstanceHandle = 0;
-            let ours = !ty.ends_with("Brush") || (v.get_property)(svc, h, idx, &mut cur) < 0 || cur == a.inst;
+            let ours = a.val.starts_with('~') || !ty.ends_with("Brush") || (v.get_property)(svc, h, idx, &mut cur) < 0 || cur == a.inst;
             if ours && a.val == r.val {
                 self.applied.insert(k, a);
                 return Some(idx);
@@ -649,7 +649,9 @@ impl State {
                 keep = Some((a.orig, a.text));
             }
         }
-        let inst = match self.make(svc, v, &ty, &r.val) {
+        // `~deger`: yaz ve hemen temizle; oge degeri ust ogeden devralmaya baslar.
+        let (val, inherit) = r.val.strip_prefix('~').map_or((r.val.as_str(), false), |v| (v, true));
+        let inst = match self.make(svc, v, &ty, val) {
             Ok(i) => i,
             Err(hr) => {
                 let _ = writeln!(self.log, "create {ty}={} hr={hr:08x}", r.val);
@@ -660,7 +662,10 @@ impl State {
             }
         };
         let (orig, text) = keep.unwrap_or_else(|| local_value(svc, v, h, idx));
-        let hr = (v.set_property)(svc, h, inst, idx);
+        let mut hr = (v.set_property)(svc, h, inst, idx);
+        if inherit && hr >= 0 {
+            hr = (v.clear_property)(svc, h, idx);
+        }
         let _ = writeln!(self.log, "set {:x} {}={} hr={hr:08x} orig={}", h, r.prop, r.val, orig.is_some());
         if hr < 0 {
             return None;

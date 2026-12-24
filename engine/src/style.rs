@@ -73,8 +73,9 @@ pub fn rules(c: &Config) -> String {
         let sel = "SearchUx.SearchUI.SearchBoxButton";
         // Zemin fircasini gorsel durumlar surekli yeniden yazar; opakligi ve
         // dugmenin yazi rengini ellemezler.
-        add(&format!("{sel} > Border#BackgroundElement"), "Opacity", "0.18".into());
+        add(&format!("{sel} > Border#BackgroundElement"), "Opacity", "0.25".into());
         add(sel, "Foreground", if c.on(TextOn) { solid(TextColor) } else { "#FFFFFFFF".into() });
+        add(&format!("{sel} > TextBlock#SearchBoxTextBlock"), "Foreground", "~#FFFFFFFF".into());
     }
     if c.on(TextOn) {
         add("SystemTray.AdaptiveTextBlock > TextBlock#InnerTextBlock", "Foreground", solid(TextColor));
