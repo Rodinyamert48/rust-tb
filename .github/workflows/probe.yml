@@ -1,7 +1,7 @@
 name: probe
 on:
   push:
-    paths: ["ci/probe.ps1", ".github/workflows/probe.yml"]
+    paths: ["ci/probe.ps1", "xaml/**", ".github/workflows/probe.yml"]
 jobs:
   probe:
     strategy:
@@ -15,4 +15,7 @@ jobs:
         run: |
           git clone --depth 1 -b $env:GITHUB_REF_NAME "https://github.com/$env:GITHUB_REPOSITORY.git" .
       - shell: pwsh
-        run: ./ci/probe.ps1
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo build --release -p rusttb-xaml; cargo build --release -p rusttb --bin xprobe
+          ./ci/probe.ps1

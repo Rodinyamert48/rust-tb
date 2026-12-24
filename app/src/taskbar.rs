@@ -54,7 +54,7 @@ fn swca() -> Option<SwcaFn> {
     (p != 0).then(|| unsafe { core::mem::transmute::<usize, SwcaFn>(p) })
 }
 
-fn set_accent(hwnd: HWND, state: u32, color: u32) {
+pub fn set_accent(hwnd: HWND, state: u32, color: u32) {
     let Some(f) = swca() else { return };
     let mut policy = AccentPolicy { accent_state: state, accent_flags: 2, gradient_color: color, animation_id: 0 };
     let mut data = WinCompAttrData {

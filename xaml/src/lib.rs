@@ -1,30 +1,27 @@
-//! RustTB XAML koprusu.
+//! RustTB XAML koprusu: explorer.exe icinde calisan kucuk stil motoru.
 //!
-//! Windows 11'de gorev cubugu arka plani XAML ile cizilir ve klasik
-//! `SetWindowCompositionAttribute` efektlerini ortur. Bu DLL,
-//! `InitializeXamlDiagnosticsEx` ile explorer.exe icine yuklenir, gorsel
-//! agacta `Taskbar.TaskbarBackground > Grid > Rectangle#BackgroundFill`
-//! (ve `#BackgroundStroke`) ogelerini bulur ve `Fill` ozelliklerini seffaf
-//! bir firca ile degistirir. Boylece RustTB'nin uyguladigi akrilik / bulanik /
-//! seffaf efekt gorunur hale gelir.
-//!
-//! Ana uygulama ile iletisim, explorer'in XAML (UI) is parcaciginda olusturulan
-//! mesaj-only bir pencere (`RustTB_XamlBridge`) uzerinden yapilir:
-//!   WM_APP + 10: wParam = ARGB renk, lParam = bayraklar
-//!                (bit0 = dolguyu degistir, bit1 = ust cizgiyi gizle)
-//!
-//! COM nesneleri statiktir (referans sayimi yoktur) cunku DLL explorer
-//! yeniden baslayana kadar yuklu kalir.
+//! `InitializeXamlDiagnosticsEx` ile yuklenir, gorev cubugunun gorsel agacini
+//! izler ve ana uygulamanin gonderdigi kurallari (secici -> ozellik = deger)
+//! uygular. Iletisim WM_COPYDATA ile `RustTB_Bridge2` mesaj penceresinden:
+//!   1: kurallar (UTF-8, satir basina `secici \t ozellik \t tur \t deger`)
+//!      donus: (eslesen << 16) | basarili
+//!   2: agaci dosyaya yaz (veri = dosya yolu)
+//!   3: ozellikleri dosyaya ekle (veri = `dosya \t secici`)
+//! COM nesneleri statiktir; DLL explorer kapanana kadar yuklu kalir.
 
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 
 use core::ffi::c_void;
 use core::ptr::{null, null_mut};
 use core::sync::atomic::{AtomicPtr, Ordering};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use windows_sys::core::{BOOL, BSTR, GUID, HRESULT, PCWSTR};
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -33,7 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 // ---------------------------------------------------------------------------
 
 /// Ana uygulama ile ayni olmali (app/src/xaml.rs).
-pub const CLSID_RUSTTB_TAP: GUID = GUID::from_u128(0x7d2c1f4e_8a3b_4c6d_9e21_5f0a7b3c9d14);
+pub const CLSID_RUSTTB_TAP: GUID = GUID::from_u128(0x7d2c1f4e_8a3b_4c6d_9e21_5f0a7b3c9d20);
 
 const IID_IUNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
 const IID_ICLASSFACTORY: GUID = GUID::from_u128(0x00000001_0000_0000_c000_000000000046);
@@ -51,10 +48,8 @@ const E_NOTIMPL: HRESULT = 0x8000_4001u32 as i32;
 const CLASS_E_CLASSNOTAVAILABLE: HRESULT = 0x8004_0111u32 as i32;
 const CLASS_E_NOAGGREGATION: HRESULT = 0x8004_0110u32 as i32;
 
-pub const BRIDGE_CLASS: &str = "RustTB_XamlBridge";
-pub const WM_BRIDGE_SET: u32 = WM_APP + 10;
-const FLAG_FILL: u32 = 1;
-const FLAG_STROKE: u32 = 2;
+pub const BRIDGE_CLASS: &str = "RustTB_Bridge2";
+const WM_PROCESS: u32 = WM_APP + 11;
 
 fn guid_eq(a: &GUID, b: &GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
@@ -64,18 +59,12 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-unsafe fn bstr_eq(b: BSTR, s: &str) -> bool {
+unsafe fn bstr(b: BSTR) -> String {
     if b.is_null() {
-        return s.is_empty();
+        return String::new();
     }
-    let mut i = 0usize;
-    for c in s.encode_utf16() {
-        if *b.add(i) != c {
-            return false;
-        }
-        i += 1;
-    }
-    *b.add(i) == 0
+    let n = (0..).take_while(|&i| *b.add(i) != 0).count();
+    String::from_utf16_lossy(core::slice::from_raw_parts(b, n))
 }
 
 // ---------------------------------------------------------------------------
@@ -112,6 +101,29 @@ pub struct VisualElement {
     num_children: u32,
 }
 
+#[repr(C)]
+pub struct PropertyChainSource {
+    handle: InstanceHandle,
+    target_type: BSTR,
+    name: BSTR,
+    source: i32,
+    src_info: SourceInfo,
+}
+
+#[repr(C)]
+pub struct PropertyChainValue {
+    index: u32,
+    type_name: BSTR,
+    declaring_type: BSTR,
+    value_type: BSTR,
+    item_type: BSTR,
+    value: BSTR,
+    overridden: BOOL,
+    metadata_bits: i64,
+    property_name: BSTR,
+    property_chain_index: u32,
+}
+
 type QiFn = unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT;
 type RefFn = unsafe extern "system" fn(*mut c_void) -> u32;
 
@@ -126,7 +138,14 @@ struct IVisualTreeService2Vtbl {
     get_enums: usize,
     create_instance:
         unsafe extern "system" fn(*mut c_void, BSTR, BSTR, *mut InstanceHandle) -> HRESULT,
-    get_property_values_chain: usize,
+    get_property_values_chain: unsafe extern "system" fn(
+        *mut c_void,
+        InstanceHandle,
+        *mut u32,
+        *mut *mut PropertyChainSource,
+        *mut u32,
+        *mut *mut PropertyChainValue,
+    ) -> HRESULT,
     set_property:
         unsafe extern "system" fn(*mut c_void, InstanceHandle, InstanceHandle, u32) -> HRESULT,
     clear_property: unsafe extern "system" fn(*mut c_void, InstanceHandle, u32) -> HRESULT,
@@ -138,7 +157,7 @@ struct IVisualTreeService2Vtbl {
     // IVisualTreeService2
     get_property_index:
         unsafe extern "system" fn(*mut c_void, InstanceHandle, PCWSTR, *mut u32) -> HRESULT,
-    get_property: usize,
+    get_property: unsafe extern "system" fn(*mut c_void, InstanceHandle, u32, *mut InstanceHandle) -> HRESULT,
     replace_resource: usize,
     render_target_bitmap: usize,
 }
@@ -340,26 +359,82 @@ unsafe extern "system" fn callback_on_state(_: *mut c_void, _: InstanceHandle, _
 }
 
 // ---------------------------------------------------------------------------
-// Gorev cubugu ogeleri (UI is parcacigi durumu)
+// Stil motoru (her XAML is parcacigi icin ayri durum)
 // ---------------------------------------------------------------------------
+
+struct Node {
+    parent: InstanceHandle,
+    ty: String,
+    name: String,
+}
+
+#[derive(Clone, PartialEq)]
+struct Part {
+    ty: String,
+    name: String,
+}
+
+#[derive(Clone, PartialEq)]
+struct Rule {
+    /// Son parca ogenin kendisi, oncekiler sirayla atalaridir.
+    sel: Vec<Part>,
+    prop: String,
+    ty: String,
+    val: String,
+}
+
+fn parse_sel(s: &str) -> Vec<Part> {
+    s.split('>')
+        .map(|p| {
+            let (t, n) = p.trim().split_once('#').unwrap_or((p.trim(), ""));
+            Part { ty: t.into(), name: n.into() }
+        })
+        .collect()
+}
+
+fn parse_rules(s: &str) -> Vec<Rule> {
+    s.lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            Some(Rule {
+                sel: parse_sel(f.next()?),
+                prop: f.next()?.into(),
+                ty: f.next()?.into(),
+                val: f.next()?.into(),
+            })
+        })
+        .collect()
+}
+
+fn part_ok(p: &Part, n: &Node) -> bool {
+    (p.ty == "*" || n.ty == p.ty || n.ty.rsplit('.').next() == Some(p.ty.as_str())) && (p.name.is_empty() || p.name == n.name)
+}
+
+/// Bizim yazdigimiz deger; `orig` varsa eski yerel deger.
+struct Applied {
+    val: String,
+    orig: Option<InstanceHandle>,
+}
 
 #[derive(Default)]
 struct State {
-    bridge: HWND,
-    backgrounds: Vec<InstanceHandle>,
-    grids: Vec<InstanceHandle>,
-    fills: Vec<InstanceHandle>,
-    strokes: Vec<InstanceHandle>,
-    /// Bizim degistirdigimiz (geri alinmasi gereken) ogeler.
-    modified: Vec<InstanceHandle>,
-    fill_prop: Option<u32>,
-    brush: Option<(u32, InstanceHandle)>,
-    color: u32,
-    flags: u32,
+    nodes: HashMap<InstanceHandle, Node>,
+    rules: Vec<Rule>,
+    applied: HashMap<(InstanceHandle, u32), Applied>,
+    log: String,
+}
+
+enum Change {
+    Add(InstanceHandle, Node),
+    Remove(InstanceHandle),
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+    /// Geri cagirmada yalnizca kuyruga yazilir: XAML cagrilari yeniden
+    /// girisli oldugu icin isleme kopru penceresinde yapilir.
+    static PENDING: RefCell<Vec<Change>> = const { RefCell::new(Vec::new()) };
+    static BRIDGE: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
 unsafe extern "system" fn callback_on_change(
@@ -368,163 +443,297 @@ unsafe extern "system" fn callback_on_change(
     element: VisualElement,
     mutation: i32,
 ) -> HRESULT {
-    STATE.with(|s| {
-        let Ok(mut st) = s.try_borrow_mut() else { return };
-        ensure_bridge(&mut st);
-        let h = element.handle;
-        if mutation == 0 {
-            // Add
-            if bstr_eq(element.type_name, "Taskbar.TaskbarBackground") {
-                st.backgrounds.push(h);
-            } else if st.backgrounds.contains(&relation.parent) {
-                st.grids.push(h);
-            } else if st.grids.contains(&relation.parent)
-                && bstr_eq(element.type_name, "Windows.UI.Xaml.Shapes.Rectangle")
-            {
-                if bstr_eq(element.name, "BackgroundFill") {
-                    st.fills.push(h);
-                    apply_one(&mut st, h, false);
-                } else if bstr_eq(element.name, "BackgroundStroke") {
-                    st.strokes.push(h);
-                    apply_one(&mut st, h, true);
-                }
-            }
-        } else {
-            // Remove
-            st.backgrounds.retain(|&x| x != h);
-            st.grids.retain(|&x| x != h);
-            st.fills.retain(|&x| x != h);
-            st.strokes.retain(|&x| x != h);
-            st.modified.retain(|&x| x != h);
-        }
+    let c = if mutation == 0 {
+        Change::Add(
+            element.handle,
+            Node { parent: relation.parent, ty: bstr(element.type_name), name: bstr(element.name) },
+        )
+    } else {
+        Change::Remove(element.handle)
+    };
+    let first = PENDING.with(|p| {
+        let mut p = p.borrow_mut();
+        p.push(c);
+        p.len() == 1
     });
+    let h = bridge();
+    if first {
+        PostMessageW(h, WM_PROCESS, 0, 0);
+    }
     S_OK
 }
 
-unsafe fn fill_prop(st: &mut State, h: InstanceHandle) -> Option<u32> {
-    if st.fill_prop.is_none() {
-        let (svc, v) = service()?;
-        let name = wide("Fill");
-        let mut idx = 0u32;
-        if (v.get_property_index)(svc, h, name.as_ptr(), &mut idx) >= 0 {
-            st.fill_prop = Some(idx);
+impl State {
+    fn matches(&self, h: InstanceHandle, sel: &[Part]) -> bool {
+        let Some((last, anc)) = sel.split_last() else { return false };
+        let Some(mut n) = self.nodes.get(&h) else { return false };
+        if !part_ok(last, n) {
+            return false;
         }
-    }
-    st.fill_prop
-}
-
-unsafe fn brush(st: &mut State) -> Option<InstanceHandle> {
-    if let Some((c, b)) = st.brush {
-        if c == st.color {
-            return Some(b);
-        }
-    }
-    let (svc, v) = service()?;
-    let ty = wide("Windows.UI.Xaml.Media.SolidColorBrush");
-    let candidates = [format!("#{:08X}", st.color), String::from("Transparent")];
-    for val in candidates.iter() {
-        let val = wide(val);
-        let bty = windows_sys::Win32::Foundation::SysAllocString(ty.as_ptr());
-        let bval = windows_sys::Win32::Foundation::SysAllocString(val.as_ptr());
-        let mut handle: InstanceHandle = 0;
-        let hr = (v.create_instance)(svc, bty, bval, &mut handle);
-        windows_sys::Win32::Foundation::SysFreeString(bty);
-        windows_sys::Win32::Foundation::SysFreeString(bval);
-        if hr >= 0 && handle != 0 {
-            st.brush = Some((st.color, handle));
-            return Some(handle);
-        }
-    }
-    None
-}
-
-unsafe fn apply_one(st: &mut State, h: InstanceHandle, is_stroke: bool) {
-    let want = if is_stroke { st.flags & FLAG_STROKE != 0 } else { st.flags & FLAG_FILL != 0 };
-    let Some(prop) = fill_prop(st, h) else { return };
-    let Some((svc, v)) = service() else { return };
-    if want {
-        // Ust cizgi her zaman tamamen seffaf; dolgu kullanicinin rengiyle.
-        let saved = st.color;
-        if is_stroke {
-            st.color = 0;
-        }
-        let b = brush(st);
-        st.color = saved;
-        if let Some(b) = b {
-            if (v.set_property)(svc, h, b, prop) >= 0 && !st.modified.contains(&h) {
-                st.modified.push(h);
+        for a in anc.iter().rev() {
+            loop {
+                match self.nodes.get(&n.parent) {
+                    Some(p) => n = p,
+                    None => return false,
+                }
+                if part_ok(a, n) {
+                    break;
+                }
             }
         }
-    } else if st.modified.contains(&h) {
-        (v.clear_property)(svc, h, prop);
-        st.modified.retain(|&x| x != h);
+        true
+    }
+
+    unsafe fn process(&mut self) -> bool {
+        let changes = PENDING.with(|p| core::mem::take(&mut *p.borrow_mut()));
+        let mut added = Vec::new();
+        for c in changes {
+            match c {
+                Change::Add(h, n) => {
+                    self.nodes.insert(h, n);
+                    added.push(h);
+                }
+                Change::Remove(h) => {
+                    self.nodes.remove(&h);
+                    self.applied.retain(|k, _| k.0 != h);
+                }
+            }
+        }
+        let rules = self.rules.clone();
+        for r in &rules {
+            for &h in &added {
+                if self.matches(h, &r.sel) {
+                    self.apply(h, r);
+                }
+            }
+        }
+        !added.is_empty()
+    }
+
+    /// Kurallari degistirir; artik gecerli olmayan degerleri geri alir.
+    unsafe fn set_rules(&mut self, rules: Vec<Rule>) -> (u32, u32) {
+        self.log.clear();
+        let all: Vec<InstanceHandle> = self.nodes.keys().copied().collect();
+        let (mut matched, mut ok) = (0, 0);
+        let mut keep = std::collections::HashSet::new();
+        for r in &rules {
+            for &h in &all {
+                if self.matches(h, &r.sel) {
+                    matched += 1;
+                    if let Some(i) = self.apply(h, r) {
+                        ok += 1;
+                        keep.insert((h, i));
+                    }
+                }
+            }
+        }
+        let stale: Vec<_> = self.applied.keys().filter(|k| !keep.contains(*k)).copied().collect();
+        for k in stale {
+            self.revert(k);
+        }
+        self.rules = rules;
+        (matched, ok)
+    }
+
+    unsafe fn revert(&mut self, k: (InstanceHandle, u32)) {
+        let (Some(a), Some((svc, v))) = (self.applied.remove(&k), service()) else { return };
+        let hr = match a.orig {
+            Some(o) => (v.set_property)(svc, k.0, o, k.1),
+            None => (v.clear_property)(svc, k.0, k.1),
+        };
+        let _ = writeln!(self.log, "revert {:x}/{} orig={:?} hr={:08x}", k.0, k.1, a.orig, hr);
+    }
+
+    unsafe fn apply(&mut self, h: InstanceHandle, r: &Rule) -> Option<u32> {
+        let (svc, v) = service()?;
+        let mut idx = 0u32;
+        let hr = (v.get_property_index)(svc, h, wide(&r.prop).as_ptr(), &mut idx);
+        if hr < 0 {
+            let _ = writeln!(self.log, "index {} hr={hr:08x}", r.prop);
+            return None;
+        }
+        if self.applied.get(&(h, idx)).is_some_and(|a| a.val == r.val) {
+            return Some(idx);
+        }
+        let (bty, bval) = (SysAllocString(wide(&r.ty).as_ptr()), SysAllocString(wide(&r.val).as_ptr()));
+        let mut inst: InstanceHandle = 0;
+        let hr = (v.create_instance)(svc, bty, bval, &mut inst);
+        SysFreeString(bty);
+        SysFreeString(bval);
+        if hr < 0 {
+            let _ = writeln!(self.log, "create {}={} hr={hr:08x}", r.ty, r.val);
+            return None;
+        }
+        let orig = match self.applied.get(&(h, idx)) {
+            Some(a) => a.orig,
+            None => local_value(svc, v, h, idx),
+        };
+        let hr = (v.set_property)(svc, h, inst, idx);
+        let _ = writeln!(self.log, "set {:x} {}={} hr={hr:08x} orig={orig:?}", h, r.prop, r.val);
+        if hr < 0 {
+            return None;
+        }
+        self.applied.insert((h, idx), Applied { val: r.val.clone(), orig });
+        Some(idx)
+    }
+
+    fn dump(&self, path: &str) {
+        let mut kids: HashMap<InstanceHandle, Vec<InstanceHandle>> = HashMap::new();
+        let mut roots = Vec::new();
+        for (&h, n) in &self.nodes {
+            if self.nodes.contains_key(&n.parent) {
+                kids.entry(n.parent).or_default().push(h);
+            } else {
+                roots.push(h);
+            }
+        }
+        let mut out = format!("== thread {:?} nodes={}\n", std::thread::current().id(), self.nodes.len());
+        let mut stack: Vec<(InstanceHandle, usize)> = roots.into_iter().map(|h| (h, 0)).collect();
+        while let Some((h, d)) = stack.pop() {
+            let n = &self.nodes[&h];
+            let _ = writeln!(out, "{}{}#{}", " ".repeat(d), n.ty, n.name);
+            for &k in kids.get(&h).into_iter().flatten() {
+                stack.push((k, d + 1));
+            }
+        }
+        out.push_str(&self.log);
+        append(path, &out);
+    }
+
+    unsafe fn dump_props(&self, path: &str, sel: &str) {
+        let sel = parse_sel(sel);
+        let Some((svc, v)) = service() else { return };
+        for &h in self.nodes.keys() {
+            if !self.matches(h, &sel) {
+                continue;
+            }
+            let mut out = format!("== {}#{}\n", self.nodes[&h].ty, self.nodes[&h].name);
+            chain(svc, v, h, |s, p| {
+                let _ = writeln!(
+                    out,
+                    "  {} [{}] = {} ({}) src={} bits={:x}",
+                    bstr(p.property_name),
+                    bstr(p.type_name),
+                    bstr(p.value),
+                    bstr(p.value_type),
+                    s.get(p.property_chain_index as usize).map_or(-1, |s| s.source),
+                    p.metadata_bits
+                );
+            });
+            append(path, &out);
+        }
     }
 }
 
-unsafe fn apply_all(st: &mut State) {
-    let fills = st.fills.clone();
-    let strokes = st.strokes.clone();
-    for h in fills {
-        apply_one(st, h, false);
+fn append(path: &str, s: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = f.write_all(s.as_bytes());
     }
-    for h in strokes {
-        apply_one(st, h, true);
+}
+
+type Svc = *mut c_void;
+
+unsafe fn chain(svc: Svc, v: &IVisualTreeService2Vtbl, h: InstanceHandle, mut f: impl FnMut(&[PropertyChainSource], &PropertyChainValue)) {
+    let (mut ns, mut np) = (0u32, 0u32);
+    let (mut s, mut p) = (null_mut(), null_mut());
+    if (v.get_property_values_chain)(svc, h, &mut ns, &mut s, &mut np, &mut p) < 0 || s.is_null() || p.is_null() {
+        return;
     }
+    let src = core::slice::from_raw_parts(s, ns as usize);
+    for x in core::slice::from_raw_parts(p, np as usize) {
+        f(src, x);
+        for b in [x.type_name, x.declaring_type, x.value_type, x.item_type, x.value, x.property_name] {
+            SysFreeString(b);
+        }
+    }
+    for x in src {
+        for b in [x.target_type, x.name, x.src_info.file_name, x.src_info.hash] {
+            SysFreeString(b);
+        }
+    }
+    CoTaskMemFree(s as _);
+    CoTaskMemFree(p as _);
+}
+
+/// Ozelligin yerel (kodla/XAML'de yazilmis) degeri varsa tutamacini dondurur.
+unsafe fn local_value(svc: Svc, v: &IVisualTreeService2Vtbl, h: InstanceHandle, idx: u32) -> Option<InstanceHandle> {
+    let mut local = false;
+    chain(svc, v, h, |s, p| {
+        if p.index == idx && p.overridden == 0 {
+            local |= s.get(p.property_chain_index as usize).is_some_and(|s| s.source == 4);
+        }
+    });
+    let mut val = 0;
+    (local && (v.get_property)(svc, h, idx, &mut val) >= 0 && val != 0).then_some(val)
 }
 
 // ---------------------------------------------------------------------------
 // Kopru penceresi
 // ---------------------------------------------------------------------------
 
-unsafe fn ensure_bridge(st: &mut State) {
-    if !st.bridge.is_null() {
-        return;
+unsafe fn bridge() -> HWND {
+    let h = BRIDGE.with(|b| b.get());
+    if !h.is_null() {
+        return h;
     }
     let hinst = GetModuleHandleW(null());
     let class = wide(BRIDGE_CLASS);
-    let wc = WNDCLASSEXW {
-        cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
-        style: 0,
-        lpfnWndProc: Some(bridge_proc),
-        cbClsExtra: 0,
-        cbWndExtra: 0,
-        hInstance: hinst,
-        hIcon: null_mut(),
-        hCursor: null_mut(),
-        hbrBackground: null_mut(),
-        lpszMenuName: null(),
-        lpszClassName: class.as_ptr(),
-        hIconSm: null_mut(),
-    };
-    RegisterClassExW(&wc); // zaten kayitliysa hata verir, sorun degil
-    st.bridge = CreateWindowExW(
-        0,
-        class.as_ptr(),
-        class.as_ptr(),
-        0,
-        0,
-        0,
-        0,
-        0,
-        HWND_MESSAGE,
-        null_mut(),
-        hinst,
-        null(),
-    );
+    let mut wc: WNDCLASSEXW = core::mem::zeroed();
+    wc.cbSize = core::mem::size_of::<WNDCLASSEXW>() as u32;
+    wc.lpfnWndProc = Some(bridge_proc);
+    wc.hInstance = hinst;
+    wc.lpszClassName = class.as_ptr();
+    RegisterClassExW(&wc); // ikinci is parcaciginda "zaten var" hatasi normaldir
+    let h = CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), hinst, null());
+    BRIDGE.with(|b| b.set(h));
+    h
 }
 
 unsafe extern "system" fn bridge_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if msg == WM_BRIDGE_SET {
-        STATE.with(|s| {
-            if let Ok(mut st) = s.try_borrow_mut() {
-                st.color = wparam as u32;
-                st.flags = lparam as u32;
-                apply_all(&mut st);
-            }
-        });
-        return 1;
+    if msg != WM_PROCESS && msg != WM_COPYDATA {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    STATE.with(|s| {
+        let Ok(mut st) = s.try_borrow_mut() else {
+            if msg == WM_PROCESS {
+                PostMessageW(hwnd, WM_PROCESS, 0, 0);
+            }
+            return 0;
+        };
+        // Kural uygulamak sablon genisletip yeni oge ekleyebilir.
+        for _ in 0..8 {
+            if !st.process() {
+                break;
+            }
+        }
+        if msg == WM_PROCESS {
+            return 0;
+        }
+        let cd = &*(lparam as *const COPYDATASTRUCT);
+        if cd.lpData.is_null() {
+            return 0;
+        }
+        let data = core::slice::from_raw_parts(cd.lpData as *const u8, cd.cbData as usize);
+        let Ok(text) = core::str::from_utf8(data) else { return 0 };
+        match cd.dwData {
+            1 => {
+                let (m, ok) = st.set_rules(parse_rules(text));
+                ((m << 16) | (ok & 0xFFFF)) as LRESULT
+            }
+            2 => {
+                st.dump(text);
+                1
+            }
+            3 => {
+                if let Some((p, sel)) = text.split_once('\t') {
+                    st.dump_props(p, sel);
+                }
+                1
+            }
+            _ => 0,
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------

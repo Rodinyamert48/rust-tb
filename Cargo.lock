@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "rusttb-xaml"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "windows-sys 0.101.0",
 ]

@@ -7,18 +7,15 @@ use std::path::PathBuf;
 use windows_sys::core::{GUID, HRESULT, PCWSTR};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::util::wide;
 
 /// rusttb-xaml/src/lib.rs icindeki CLSID ile ayni.
-const CLSID_RUSTTB_TAP: GUID = GUID::from_u128(0x7d2c1f4e_8a3b_4c6d_9e21_5f0a7b3c9d14);
-const BRIDGE_CLASS: &str = "RustTB_XamlBridge";
-const WM_BRIDGE_SET: u32 = WM_APP + 10;
-
-pub const FLAG_FILL: u32 = 1;
-pub const FLAG_STROKE: u32 = 2;
+const CLSID_RUSTTB_TAP: GUID = GUID::from_u128(0x7d2c1f4e_8a3b_4c6d_9e21_5f0a7b3c9d20);
+const BRIDGE_CLASS: &str = "RustTB_Bridge2";
 
 #[cfg(embed_xaml)]
 static EMBEDDED_DLL: &[u8] = include_bytes!(env!("RUSTTB_XAML_DLL_PATH"));
@@ -41,15 +38,22 @@ pub fn bridges() -> Vec<HWND> {
     v
 }
 
-/// Kopruye ayar gonderir. Kopru bulunduysa `true`.
-pub fn send(flags: u32, argb: u32) -> bool {
+/// Kopruye komut gonderir; her kopru icin donus degerlerini toplar
+/// (kurallar icin: ust 16 bit eslesen, alt 16 bit basarili).
+pub fn command(code: usize, text: &str) -> Option<(u32, u32)> {
     let b = bridges();
-    for &h in &b {
-        unsafe {
-            PostMessageW(h, WM_BRIDGE_SET, argb as WPARAM, flags as LPARAM);
-        }
+    if b.is_empty() {
+        return None;
     }
-    !b.is_empty()
+    let cd = COPYDATASTRUCT { dwData: code, cbData: text.len() as u32, lpData: text.as_ptr() as *mut _ };
+    let (mut m, mut ok) = (0, 0);
+    for h in b {
+        let mut r = 0usize;
+        unsafe { SendMessageTimeoutW(h, WM_COPYDATA, 0, &cd as *const _ as LPARAM, SMTO_ABORTIFHUNG, 2000, &mut r) };
+        m += (r >> 16) as u32;
+        ok += (r & 0xFFFF) as u32;
+    }
+    Some((m, ok))
 }
 
 /// DLL dosyasinin yolu: gomuluyse %LOCALAPPDATA%\RustTB altina cikarilir,
@@ -93,7 +97,7 @@ pub fn inject_async(notify: HWND, msg: u32) {
     });
 }
 
-fn inject() -> HRESULT {
+pub fn inject() -> HRESULT {
     let Some(dll) = dll_path() else { return E_DLL_MISSING };
     let tray = wide("Shell_TrayWnd");
     let mut pid = 0u32;
@@ -119,7 +123,7 @@ fn inject() -> HRESULT {
         let mut hr = HRESULT_ERROR_NOT_FOUND;
         if let Some(f) = GetProcAddress(m, c"InitializeXamlDiagnosticsEx".as_ptr() as *const u8) {
             let f: InitXamlDiagEx = core::mem::transmute(f);
-            for i in 1..=10000u32 {
+            for i in 1..=500u32 {
                 let conn = wide(&format!("VisualDiagConnection{i}"));
                 hr = f(conn.as_ptr(), pid, empty.as_ptr(), dll_w.as_ptr(), CLSID_RUSTTB_TAP, null());
                 if hr != HRESULT_ERROR_NOT_FOUND {
