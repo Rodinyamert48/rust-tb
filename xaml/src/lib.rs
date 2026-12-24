@@ -686,7 +686,7 @@ impl State {
                 }
             });
             let hr = match &found {
-                Some((i, t)) => create(svc, v, t, value).map_or_else(|e| e, |x| (v.set_property)(svc, obj, x, *i)),
+                Some((i, t)) => create(svc, v, if t.contains("IReference`1<Double>") { "Windows.Foundation.Double" } else { t }, value).map_or_else(|e| e, |x| (v.set_property)(svc, obj, x, *i)),
                 None => -1,
             };
             let _ = writeln!(self.log, "  make {name}={value} liste={ok} {found:?} hr={hr:08x}");

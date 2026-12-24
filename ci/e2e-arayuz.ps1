@@ -37,5 +37,5 @@ Check "kaydirici" ([int](Ini "glass_alpha") -gt 10) "glass_alpha=$(Ini glass_alp
 Shot-Full "15-son"
 App "--close-settings"; Start-Sleep 1; Check "ayarlar kapaniyor" ((Win) -eq 0)
 Start-Process $Exe -Wait; Start-Sleep 1; Check "ikinci calistirma ayarlari acar" ((Win) -ne 0); Check "tek kopya" (@(Get-Process RustTB).Count -eq 1)
-Dump-Log "u"; App "--exit"; Start-Sleep 2; Check "surec kapandi" (!(Get-Process RustTB -ea 0))
+App "--exit"; Start-Sleep 2; Check "surec kapandi" (!(Get-Process RustTB -ea 0))
 Finish

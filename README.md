@@ -26,6 +26,7 @@ Explorer'a DLL yüklediği ve imzasız olduğu için SmartScreen ya da antivirü
 ## Sınırlar
 
 - Yalnızca Windows 11. Büyük Windows güncellemeleri görev çubuğunun iç yapısını değiştirirse bazı ayarlar çalışmayabilir; ayarlar penceresinin sol altında kaç ayarın uygulandığı yazar.
+- “Bulanık” ve “Akrilik” malzeme, Windows'un saydamlık efektleri kapalıyken düz yarı saydam renge döner.
 - Görev çubuğunun yüksekliği değiştirilemez.
 - Video, Media Foundation gerektirir (Windows "N" sürümlerinde Media Feature Pack).
 

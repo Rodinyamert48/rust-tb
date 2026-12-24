@@ -71,9 +71,10 @@ pub fn rules(c: &Config) -> String {
     }
     if c.on(SearchClear) {
         let sel = "SearchUx.SearchUI.SearchBoxButton";
-        // Zemin ve yaziyi gorsel durumlar surekli yeniden yazar; temasini
-        // koyuya cevirmek ikisini birden saydam/beyaz yapar.
-        add(sel, "RequestedTheme", "Dark".into());
+        // Zemin fircasini gorsel durumlar surekli yeniden yazar; opakligi ve
+        // dugmenin yazi rengini ellemezler.
+        add(&format!("{sel} > Border#BackgroundElement"), "Opacity", "0.18".into());
+        add(sel, "Foreground", if c.on(TextOn) { solid(TextColor) } else { "#FFFFFFFF".into() });
     }
     if c.on(TextOn) {
         add("SystemTray.AdaptiveTextBlock > TextBlock#InnerTextBlock", "Foreground", solid(TextColor));

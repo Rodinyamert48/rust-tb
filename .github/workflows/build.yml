@@ -55,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         sys: [{ os: windows-2025, name: x64 }, { os: windows-11-arm, name: arm64 }]
-        part: ${{ fromJSON(contains(github.event.head_commit.message, '[dene]') && '["dene"]' || '["gorunum","arayuz","yasam"]') }}
+        part: [gorunum, arayuz, yasam]
     steps:
       - shell: pwsh
         run: git clone -q --depth 1 -b $env:GITHUB_REF_NAME "https://github.com/$env:GITHUB_REPOSITORY.git" .
@@ -64,7 +64,7 @@ jobs:
       - shell: pwsh
         run: |
           Move-Item RustTB-*.exe RustTB.exe
-          if ('${{ matrix.part }}' -eq 'dene') { ./ci/dene.ps1 } else { ./ci/e2e-${{ matrix.part }}.ps1 }
+          ./ci/e2e-${{ matrix.part }}.ps1
 
   release:
     if: inputs.release_tag != ''

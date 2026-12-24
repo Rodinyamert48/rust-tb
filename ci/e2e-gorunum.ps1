@@ -23,9 +23,8 @@ if ($e -match "Media Foundation yok") { Write-Host "@@T ATLANDI video ($e)" } el
   Check "video ters degil" ($top[2] -gt 170) "$top"
 }
 Set-Theme "scene=99", "file=C:\yok.png"; $e = Wait-Error; Check "eksik dosya hatasi" ($e -match "Resim") "$e"
-Dump-Log "g1"
-foreach ($m in 1,2,3,4) { Set-Theme "scene=9", "glass=$m", "glass_color=#0000FF", "glass_alpha=40" 1300; $s = Status; Shot-Bar "30-cam$m"; Check "cam $m" ($s.matched -eq $s.applied) "$($s.applied)/$($s.matched)" }
-$c = Avg 0.06 0.14; Check "opak cam rengi" (Near $c (0,0,255)) "$c"; Dump-Log "g2"
+foreach ($m in 1,2,3,4) { Set-Theme "scene=9", "glass=$m", "glass_color=#0000FF", "glass_alpha=40" 1300; $s = Status; Shot-Bar "30-cam$m"; if ($m -eq 3) { Dump-Log "akrilik" }; Check "cam $m" ($s.matched -eq $s.applied) "$($s.applied)/$($s.matched)" }
+$c = Avg 0.06 0.14; Check "opak cam rengi" (Near $c (0,0,255)) "$c"
 Set-Theme "scene=11","color2=#101020","icon_size=32","icon_gap=10","button_radius=14","button_fill=1","button_color=#00FF00","button_alpha=30","indicator=1","indicator_color=#FF0000","indicator_width=20","indicator_height=5","search_clear=1" 1500
 $s = Status; Shot-Bar "40-simgeler"; Check "simge ayarlari" ($s.matched -eq $s.applied) "$($s.applied)/$($s.matched)"
 Set-Theme "scene=11","color2=#101020","text=1","text_color=#FFFF00","clock_size=18","clock_font=2","clock_bold=1","hide_date=1" 1500
