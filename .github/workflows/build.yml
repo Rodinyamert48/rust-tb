@@ -55,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         sys: [{ os: windows-2025, name: x64 }, { os: windows-11-arm, name: arm64 }]
-        part: [gorunum, arayuz, yasam, dene]
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '[dene]') && '["dene"]' || '["gorunum","arayuz","yasam"]') }}
     steps:
       - shell: pwsh
         run: git clone -q --depth 1 -b $env:GITHUB_REF_NAME "https://github.com/$env:GITHUB_REPOSITORY.git" .

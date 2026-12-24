@@ -12,7 +12,7 @@ foreach ($n in 1,2,3,4,5,6,7,8,9,10,20,21,22,23,24,25,26,27,30) {
 }
 $i = New-Object Drawing.Bitmap 1600, 400; $g = [Drawing.Graphics]::FromImage($i); $g.Clear('Blue'); $g.FillRectangle([Drawing.Brushes]::Lime, 0, 0, 800, 400); $i.Save("$PWD\r.png")
 Set-Theme "scene=99", "file=$PWD\r.png"; $c = Avg 0.06 0.14; Shot-Bar "20-resim"; Check "resim" (Near $c (0,255,0)) "$c $((Status).error)"
-Set-Theme "scene=99", "file=$PWD\ci\test.gif"; $a = Bar-Hash; Start-Sleep -m 330; $b = Bar-Hash; Shot-Bar "21-gif"; Check "gif oynuyor" ($a -ne $b)
+Set-Theme "scene=99", "file=$PWD\ci\test.gif"; $g = 1..8 | % { Bar-Hash; Start-Sleep -m 130 }; Shot-Bar "21-gif"; Check "gif oynuyor" (@($g | select -Unique).Count -ge 3) "$(@($g | select -Unique).Count) farkli kare"
 Set-Theme "scene=99", "fit=2", "file=$PWD\ci\test.mp4" 1200
 $t = Get-Date; do { Start-Sleep -m 300; $q = Avg 0.06 0.14 0 0.12 } while ($q[2] -lt 170 -and !(Status).error -and ((Get-Date) - $t).TotalSeconds -lt 40)
 $e = (Status).error; Write-Host "video acilisi $([int]((Get-Date) - $t).TotalSeconds) sn"; Shot-Bar "22-video"
