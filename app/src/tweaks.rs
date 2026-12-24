@@ -1,7 +1,6 @@
 //! Windhawk benzeri gorev cubugu ozellestirmeleri (kayit defteri tabanli,
 //! explorer'a kod enjekte etmeden).
 
-use core::ptr::null_mut;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA};
@@ -74,7 +73,7 @@ pub fn set(t: Tweak, value: u32) -> Result<(), u32> {
         }
         Tweak::Startup => {
             if value != 0 {
-                let cmd = format!("\"{}\"", exe_path());
+                let cmd = format!("\"{}\" --tray", exe_path());
                 match reg_set_string(HKEY_CURRENT_USER, RUN, RUN_NAME, &cmd) {
                     0 => Ok(()),
                     e => Err(e),
@@ -111,6 +110,5 @@ pub fn broadcast() {
             200,
             &mut res,
         );
-        let _ = null_mut::<u8>();
     }
 }

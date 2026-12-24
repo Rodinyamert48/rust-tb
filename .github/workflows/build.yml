@@ -6,13 +6,15 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Yayinlanacak surum etiketi (orn. v1.0.0). Bos = sadece derle."
+        description: "Yayinlanacak surum etiketi (orn. v2.0.0). Bos = sadece derle ve test et."
         required: false
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
+# Depo SHA-256 nesne bicimini kullaniyor; actions/checkout bunu desteklemedigi
+# icin kaynak dogrudan git ile aliniyor.
 jobs:
   build:
     runs-on: windows-latest
@@ -20,64 +22,64 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-pc-windows-msvc
-            name: x64
-          - target: aarch64-pc-windows-msvc
-            name: arm64
+          - { target: x86_64-pc-windows-msvc, name: x64 }
+          - { target: aarch64-pc-windows-msvc, name: arm64 }
     steps:
-      # Depo SHA-256 nesne bicimini kullaniyor; actions/checkout bunu
-      # desteklemedigi icin dogrudan git ile kopyaliyoruz.
-      - name: Kaynak kodu al
-        shell: pwsh
+      - shell: pwsh
         run: |
-          git clone --depth 1 --branch "$env:GITHUB_REF_NAME" "https://x-access-token:${{ github.token }}@github.com/$env:GITHUB_REPOSITORY.git" src
-          Get-ChildItem -Force src | Move-Item -Destination . -Force
-
-      - name: Rust hedefini ekle
-        run: rustup target add ${{ matrix.target }}
-
-      - name: Birim testleri
+          git clone -q --depth 1 -b $env:GITHUB_REF_NAME "https://github.com/$env:GITHUB_REPOSITORY.git" .
+          rustup target add ${{ matrix.target }}
+      - name: Motor testleri
         if: matrix.name == 'x64'
-        run: cargo test -p rusttb --release --target ${{ matrix.target }}
-
-      - name: XAML koprusu (DLL)
-        run: cargo build -p rusttb-xaml --release --target ${{ matrix.target }}
-
-      - name: RustTB (DLL gomulu tek exe)
+        run: cargo test -p rusttb-engine --release
+      - name: Derle (DLL gomulu tek exe)
         shell: pwsh
         run: |
+          cargo build -p rusttb-xaml --release --target ${{ matrix.target }}
+          if ($LASTEXITCODE) { exit 1 }
           $env:RUSTTB_XAML_DLL = "$PWD\target\${{ matrix.target }}\release\rusttb_xaml.dll"
           cargo build -p rusttb --release --target ${{ matrix.target }}
-
-      - name: Paketle
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory dist | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\rusttb.exe" "dist\RustTB-${{ matrix.name }}.exe"
           Get-ChildItem dist | Format-Table Name, Length
-
       - uses: actions/upload-artifact@v4
-        with:
-          name: RustTB-${{ matrix.name }}
-          path: dist/RustTB-${{ matrix.name }}.exe
+        with: { name: "RustTB-${{ matrix.name }}", path: "dist/*.exe" }
 
-      - name: Surum yayinla
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
-        uses: softprops/action-gh-release@v2
+  # Dagitilacak exe, gercek Windows masaustunde uctan uca sinanir.
+  e2e:
+    needs: build
+    runs-on: ${{ matrix.sys.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        sys: [{ os: windows-2025, name: x64 }, { os: windows-11-arm, name: arm64 }]
+        part: [gorunum, arayuz, yasam]
+    steps:
+      - shell: pwsh
+        run: git clone -q --depth 1 -b $env:GITHUB_REF_NAME "https://github.com/$env:GITHUB_REPOSITORY.git" .
+      - uses: actions/download-artifact@v4
+        with: { name: "RustTB-${{ matrix.sys.name }}" }
+      - shell: pwsh
+        run: |
+          Move-Item RustTB-*.exe RustTB.exe
+          ./ci/e2e-${{ matrix.part }}.ps1
+
+  release:
+    if: inputs.release_tag != ''
+    needs: e2e
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" .
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          tag_name: ${{ inputs.release_tag }}
           target_commitish: ${{ github.sha }}
-          name: RustTB ${{ inputs.release_tag || github.ref_name }}
-          files: dist/RustTB-${{ matrix.name }}.exe
-          body: |
-            ## RustTB — şeffaf görev çubuğu (Windows 10 / 11)
-
-            **İndirme:** çoğu bilgisayar için `RustTB-x64.exe`, ARM işlemcili cihazlar (Snapdragon vb.) için `RustTB-arm64.exe`.
-            Kurulum gerekmez: exe'yi çalıştırın, ayarlar penceresi açılır; uygulama saatin yanındaki tepside çalışır.
-
-            - Efektler: Opak, Şeffaf, Bulanık, Akrilik (renk + opaklık)
-            - Durumlar: Masaüstü, Pencere açık, Tam ekran pencere, Başlat / Arama
-            - Windows 11 XAML arka planını şeffaflaştırma, üst çizgiyi gizleme
-            - Görev çubuğu: hizalama, arama, birleştirme, görev görünümü, Widgets, otomatik gizleme, saniyeler, Windows ile başlat
-
-            Not: Explorer'a DLL yüklediği için bazı antivirüsler uyarı verebilir. Ayarlar: `%APPDATA%\RustTB\config.ini`.
+          name: RustTB ${{ inputs.release_tag }}
+          files: dist/*.exe
+          body_path: ci/surum-notu.md

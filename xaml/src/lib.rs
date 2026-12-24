@@ -37,6 +37,7 @@ const IID_ICLASSFACTORY: GUID = GUID::from_u128(0x00000001_0000_0000_c000_000000
 const IID_IOBJECTWITHSITE: GUID = GUID::from_u128(0xfc4801a3_2ba9_11cf_a229_00aa003d7352);
 const IID_IVTS_CALLBACK: GUID = GUID::from_u128(0xaa7a8931_80e4_4fec_8f3b_553f87b4966e);
 const IID_IVTS_CALLBACK2: GUID = GUID::from_u128(0xbad9eb88_ae77_4397_b948_5fa2db0a19ea);
+const IID_IXAMLDIAG: GUID = GUID::from_u128(0x18c9e2b6_3f43_4116_9f2b_ff935d7770d2);
 const IID_IVTS2: GUID = GUID::from_u128(0x130f5136_ec43_4f61_89c7_9801a36d2e95);
 const IID_IVTS3: GUID = GUID::from_u128(0x0e79c6e0_85a0_4be8_b41a_655cf1fd19bd);
 
@@ -160,6 +161,51 @@ struct IVisualTreeService2Vtbl {
     get_property: unsafe extern "system" fn(*mut c_void, InstanceHandle, u32, *mut InstanceHandle) -> HRESULT,
     replace_resource: usize,
     render_target_bitmap: usize,
+}
+
+/// IXamlDiagnostics vtable'inin kullandigimiz bolumu.
+#[repr(C)]
+struct IXamlDiagnosticsVtbl {
+    query_interface: QiFn,
+    add_ref: RefFn,
+    release: RefFn,
+    get_dispatcher: usize,
+    get_ui_layer: usize,
+    get_application: usize,
+    get_iinspectable_from_handle: unsafe extern "system" fn(*mut c_void, InstanceHandle, *mut *mut c_void) -> HRESULT,
+    get_handle_from_iinspectable: usize,
+    hit_test: usize,
+    register_instance: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut InstanceHandle) -> HRESULT,
+}
+
+static DIAG: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+
+/// Eski deger nesnesi. Ozellik degisince Explorer'da baska referansi
+/// kalmayabilir; yasatmak icin COM referansini biz tutariz.
+struct Held(*mut c_void);
+
+impl Held {
+    unsafe fn from_handle(h: InstanceHandle) -> Option<Held> {
+        let d = DIAG.load(Ordering::Acquire);
+        if d.is_null() {
+            return None;
+        }
+        let v = &**(d as *mut *const IXamlDiagnosticsVtbl);
+        let mut p = null_mut();
+        ((v.get_iinspectable_from_handle)(d, h, &mut p) >= 0 && !p.is_null()).then_some(Held(p))
+    }
+    unsafe fn handle(&self) -> Option<InstanceHandle> {
+        let d = DIAG.load(Ordering::Acquire);
+        let v = &**(d as *mut *const IXamlDiagnosticsVtbl);
+        let mut h = 0;
+        ((v.register_instance)(d, self.0, &mut h) >= 0).then_some(h)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        unsafe { ((**(self.0 as *mut *const IXamlDiagnosticsVtbl)).release)(self.0) };
+    }
 }
 
 /// Explorer icindeki IVisualTreeService2 (veya 3) arayuzu.
@@ -301,6 +347,10 @@ unsafe extern "system" fn tap_set_site(_this: *mut c_void, site: *mut c_void) ->
     if hr < 0 || svc.is_null() {
         return hr;
     }
+    let mut diag = null_mut();
+    if (site_vtbl.query_interface)(site, &IID_IXAMLDIAG, &mut diag) >= 0 {
+        DIAG.store(diag, Ordering::Release);
+    }
     let old = SERVICE.swap(svc, Ordering::AcqRel);
     if !old.is_null() {
         let v = &**(old as *mut *const IVisualTreeService2Vtbl);
@@ -412,7 +462,9 @@ fn part_ok(p: &Part, n: &Node) -> bool {
 struct Applied {
     val: String,
     inst: InstanceHandle,
-    orig: Option<InstanceHandle>,
+    orig: Option<Held>,
+    /// Eski degerin metni (nesne yeniden kullanilamazsa).
+    text: Option<(String, String)>,
 }
 
 #[derive(Default)]
@@ -436,6 +488,8 @@ thread_local! {
     /// girisli oldugu icin isleme kopru penceresinde yapilir.
     static PENDING: RefCell<Vec<Change>> = const { RefCell::new(Vec::new()) };
     static BRIDGE: Cell<HWND> = const { Cell::new(null_mut()) };
+    /// Ana uygulama penceresi.
+    static OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
 unsafe extern "system" fn callback_on_change(
@@ -538,11 +592,21 @@ impl State {
 
     unsafe fn revert(&mut self, k: (InstanceHandle, u32)) {
         let (Some(a), Some((svc, v))) = (self.applied.remove(&k), service()) else { return };
-        let hr = match a.orig {
+        let mut hr = match a.orig.as_ref().and_then(|o| o.handle()) {
             Some(o) => (v.set_property)(svc, k.0, o, k.1),
-            None => (v.clear_property)(svc, k.0, k.1),
+            None => -1,
         };
-        let _ = writeln!(self.log, "revert {:x}/{} orig={:?} hr={:08x}", k.0, k.1, a.orig, hr);
+        if hr < 0 {
+            if let Some((ty, val)) = &a.text {
+                if let Ok(i) = create(svc, v, ty, val) {
+                    hr = (v.set_property)(svc, k.0, i, k.1);
+                }
+            }
+        }
+        if hr < 0 {
+            hr = (v.clear_property)(svc, k.0, k.1);
+        }
+        let _ = writeln!(self.log, "revert {:x}/{} orig={} text={:?} hr={hr:08x}", k.0, k.1, a.orig.is_some(), a.text);
     }
 
     /// `GetPropertyIndex` kisa adlari kabul etmez (E_INVALIDARG); dizini
@@ -572,36 +636,62 @@ impl State {
         let (idx, ty) = self.lookup(h, &r.prop)?;
         let (svc, v) = service()?;
         let k = (h, idx);
-        let mut cur: InstanceHandle = 0;
-        let known = self.applied.get(&k).map(|a| (a.inst, a.orig, a.val == r.val));
-        if let Some((inst, _, same)) = known {
+        let mut keep = None;
+        if let Some(a) = self.applied.remove(&k) {
             // Explorer (tema degisimi vb.) degeri geri yazmis olabilir.
-            let hr = (v.get_property)(svc, h, idx, &mut cur);
-            if same && (hr < 0 || cur == inst || !ty.ends_with("Brush")) {
+            let mut cur: InstanceHandle = 0;
+            let ours = !ty.ends_with("Brush") || (v.get_property)(svc, h, idx, &mut cur) < 0 || cur == a.inst;
+            if ours && a.val == r.val {
+                self.applied.insert(k, a);
                 return Some(idx);
             }
+            if ours {
+                keep = Some((a.orig, a.text));
+            }
         }
-        let ty = if ty.ends_with(".Brush") { "Windows.UI.Xaml.Media.SolidColorBrush" } else { &ty };
-        let (bty, bval) = (SysAllocString(wide(ty).as_ptr()), SysAllocString(wide(&r.val).as_ptr()));
-        let mut inst: InstanceHandle = 0;
-        let hr = (v.create_instance)(svc, bty, bval, &mut inst);
-        SysFreeString(bty);
-        SysFreeString(bval);
-        if hr < 0 {
-            let _ = writeln!(self.log, "create {ty}={} hr={hr:08x}", r.val);
-            return None;
-        }
-        let orig = match known {
-            Some((old, orig, _)) if cur == 0 || cur == old => orig,
-            _ => local_value(svc, v, h, idx),
+        let inst = match self.make(svc, v, &ty, &r.val) {
+            Ok(i) => i,
+            Err(hr) => {
+                let _ = writeln!(self.log, "create {ty}={} hr={hr:08x}", r.val);
+                if let Some((orig, text)) = keep {
+                    self.applied.insert(k, Applied { val: String::new(), inst: 0, orig, text });
+                }
+                return None;
+            }
         };
+        let (orig, text) = keep.unwrap_or_else(|| local_value(svc, v, h, idx));
         let hr = (v.set_property)(svc, h, inst, idx);
-        let _ = writeln!(self.log, "set {:x} {}={} hr={hr:08x} orig={orig:?}", h, r.prop, r.val);
+        let _ = writeln!(self.log, "set {:x} {}={} hr={hr:08x} orig={}", h, r.prop, r.val, orig.is_some());
         if hr < 0 {
             return None;
         }
-        self.applied.insert(k, Applied { val: r.val.clone(), inst, orig });
+        self.applied.insert(k, Applied { val: r.val.clone(), inst, orig, text });
         Some(idx)
+    }
+
+    /// Deger nesnesi olusturur. `@Tur;Ozellik=Deger;...` bilesik nesnedir.
+    unsafe fn make(&mut self, svc: Svc, v: &IVisualTreeService2Vtbl, ty: &str, val: &str) -> Result<InstanceHandle, HRESULT> {
+        let Some(spec) = val.strip_prefix('@') else {
+            let ty = if ty.ends_with(".Brush") { "Windows.UI.Xaml.Media.SolidColorBrush" } else { ty };
+            return create(svc, v, ty, val);
+        };
+        let mut parts = spec.split(';');
+        let obj = create(svc, v, parts.next().unwrap_or(""), "")?;
+        for p in parts {
+            let Some((name, value)) = p.split_once('=') else { continue };
+            let mut found = None;
+            let ok = chain(svc, v, obj, |_, p| {
+                if bstr(p.property_name) == name {
+                    found = Some((p.index, bstr(p.type_name)));
+                }
+            });
+            let hr = match &found {
+                Some((i, t)) => create(svc, v, t, value).map_or_else(|e| e, |x| (v.set_property)(svc, obj, x, *i)),
+                None => -1,
+            };
+            let _ = writeln!(self.log, "  make {name}={value} liste={ok} {found:?} hr={hr:08x}");
+        }
+        Ok(obj)
     }
 
     fn dump(&self, path: &str) {
@@ -684,16 +774,36 @@ unsafe fn chain(svc: Svc, v: &IVisualTreeService2Vtbl, h: InstanceHandle, mut f:
     true
 }
 
-/// Ozelligin yerel (kodla/XAML'de yazilmis) degeri varsa tutamacini dondurur.
-unsafe fn local_value(svc: Svc, v: &IVisualTreeService2Vtbl, h: InstanceHandle, idx: u32) -> Option<InstanceHandle> {
+unsafe fn create(svc: Svc, v: &IVisualTreeService2Vtbl, ty: &str, val: &str) -> Result<InstanceHandle, HRESULT> {
+    let (bty, bval) = (SysAllocString(wide(ty).as_ptr()), SysAllocString(wide(val).as_ptr()));
+    let mut inst: InstanceHandle = 0;
+    let hr = (v.create_instance)(svc, bty, bval, &mut inst);
+    SysFreeString(bty);
+    SysFreeString(bval);
+    if hr < 0 {
+        Err(hr)
+    } else {
+        Ok(inst)
+    }
+}
+
+/// Ozelligin yerel (kodla/XAML'de yazilmis) degeri: nesne ve (tur, metin).
+unsafe fn local_value(svc: Svc, v: &IVisualTreeService2Vtbl, h: InstanceHandle, idx: u32) -> (Option<Held>, Option<(String, String)>) {
+    let mut text = None;
     let mut local = false;
     chain(svc, v, h, |s, p| {
-        if p.index == idx && p.overridden == 0 {
-            local |= s.get(p.property_chain_index as usize).is_some_and(|s| s.source == 4);
+        if p.index == idx && p.overridden == 0 && s.get(p.property_chain_index as usize).is_some_and(|s| s.source == 4) {
+            local = true;
+            if p.metadata_bits & 1 == 0 {
+                text = Some((bstr(p.type_name), bstr(p.value)));
+            }
         }
     });
     let mut val = 0;
-    (local && (v.get_property)(svc, h, idx, &mut val) >= 0 && val != 0).then_some(val)
+    if !local || (v.get_property)(svc, h, idx, &mut val) < 0 || val == 0 {
+        return (None, text);
+    }
+    (Held::from_handle(val), text)
 }
 
 // ---------------------------------------------------------------------------
@@ -719,6 +829,19 @@ unsafe fn bridge() -> HWND {
 }
 
 unsafe extern "system" fn bridge_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_TIMER {
+        // Uygulama coktu/sonlandirildi: gorev cubugunu eski haline dondur.
+        let app = OWNER.with(|o| o.get());
+        if IsWindow(app) == 0 {
+            KillTimer(hwnd, 1);
+            STATE.with(|s| {
+                if let Ok(mut st) = s.try_borrow_mut() {
+                    st.set_rules(Vec::new());
+                }
+            });
+        }
+        return 0;
+    }
     if msg != WM_PROCESS && msg != WM_COPYDATA {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
@@ -737,6 +860,10 @@ unsafe extern "system" fn bridge_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         if msg == WM_PROCESS {
             return 0;
+        }
+        if wparam != 0 {
+            OWNER.with(|o| o.set(wparam as HWND));
+            SetTimer(hwnd, 1, 2000, None);
         }
         let cd = &*(lparam as *const COPYDATASTRUCT);
         if cd.lpData.is_null() {

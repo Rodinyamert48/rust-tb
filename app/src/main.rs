@@ -1,17 +1,16 @@
-//! RustTB — Windows 10/11 icin cok dusuk RAM kullanan seffaf gorev cubugu.
+//! RustTB 2 — Windows 11 gorev cubugu icin canli sahneler ve gorunum ayarlari.
 //!
-//! Mimari:
-//! * Gizli bir ana pencere + bildirim alani (tepsi) simgesi.
-//! * Bir zamanlayici, her gorev cubuguna (her monitor) durumuna gore
-//!   akrilik / bulanik / seffaf / opak efekti uygular.
-//! * Pencere olaylari (WinEvent kancalari) sadece "kirli" bayragi kurar;
-//!   pencere taramasi yalnizca bir sey degistiginde yapilir.
-//! * Windows 11'de XAML arka plani `rusttb_xaml.dll` ile seffaflastirilir.
-//! * Ayarlar penceresi yalnizca acikken bellekte durur.
+//! * Ana is parcacigi: tepsi simgesi, ayarlar, Explorer baglantisi (XAML kurallari).
+//! * Cizim is parcacigi (`overlay`): gorev cubugunun arkasindaki canli sahne.
+//! * Ayarlar penceresi (`ui`) yalnizca acikken bellekte durur.
+//! * Cikista (ya da uygulama coksesi halinde DLL tarafindan) her sey geri alinir.
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+#![cfg(windows)]
 
-mod config;
+mod audio;
+mod media;
+mod overlay;
 mod taskbar;
 mod tweaks;
 mod ui;
@@ -20,560 +19,439 @@ mod xaml;
 
 use core::ptr::{null, null_mut};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
 
-use windows_sys::core::HRESULT;
+use rusttb_engine::{presets::PRESETS, style, Config, Key};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::HMONITOR;
-use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
-use windows_sys::Win32::UI::Controls::{InitCommonControlsEx, ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use config::{Appearance, Config, Mode, TbState};
 use util::wide;
 
-pub const MAIN_CLASS: &str = "RustTB_Main";
+const MAIN_CLASS: &str = "RustTB_Main2";
 
-pub const WM_APP_TRAY: u32 = WM_APP + 1;
-pub const WM_APP_SHOW: u32 = WM_APP + 2;
-pub const WM_APP_INJECTED: u32 = WM_APP + 3;
+const WM_APP_TRAY: u32 = WM_APP + 1;
+const WM_APP_INJECTED: u32 = WM_APP + 3;
+/// Cizim is parcacigindan: Windows'un kendi gorunumune don (1) / geri gel (0).
+pub const WM_APP_NATIVE: u32 = WM_APP + 4;
 
-const TIMER_TICK: usize = 1;
-const TIMER_EXPLORER: usize = 2;
-const TIMER_TRIM: usize = 3;
+const T_LINK: usize = 1;
+const T_RULES: usize = 2;
+const T_SAVE: usize = 3;
+const T_TRIM: usize = 4;
 
-const CMD_SETTINGS: usize = 1001;
-const CMD_TOGGLE: usize = 1002;
-const CMD_RESTART: usize = 1003;
-const CMD_EXIT: usize = 1004;
+const CMD_SETTINGS: usize = 1;
+const CMD_TOGGLE: usize = 2;
+const CMD_EXIT: usize = 3;
+const CMD_PRESET: usize = 100;
 
-/// Pencere durumlari degisti -> yeniden tara.
-static DIRTY: AtomicBool = AtomicBool::new(true);
-/// On plan penceresi degisti -> Baslat menusu kontrolu.
-static FG_CHANGED: AtomicBool = AtomicBool::new(true);
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum XamlStatus {
-    NotNeeded,
-    Idle,
-    Injecting,
-    Injected,
-    Failed(HRESULT),
+/// Explorer baglantisinin gercek durumu.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Link {
+    Waiting,
+    /// Eslesen ve basariyla uygulanan ayar sayisi.
+    Ok(u32, u32),
+    Failed(i32),
 }
 
-pub struct App {
-    pub cfg: Config,
-    pub main: HWND,
-    pub settings: HWND,
-    pub build: u32,
-    taskbars: Vec<HWND>,
-    /// Son uygulanan gorunum (None = Windows varsayilani).
-    applied: Vec<(HWND, Option<Appearance>)>,
-    scan: taskbar::Scan,
-    start_mon: Option<HMONITOR>,
-    xaml_sent: Option<u32>,
-    pub xaml_status: XamlStatus,
-    xaml_attempts: u32,
-    xaml_fail_tick: u32,
-    tick: u32,
-    msg_taskbar_created: u32,
-    hooks: Vec<HWINEVENTHOOK>,
-    timer_ms: u32,
+struct App {
+    cfg: Config,
+    main: HWND,
+    link: Link,
+    injecting: bool,
+    /// Baglandiktan sonra kac kez daha sayim yenilenecek.
+    settle: u32,
+    native: bool,
+    msg_created: u32,
 }
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
-/// Uygulama durumuna erisim. Yeniden girisli cagrilarda (modal donguler vb.)
-/// `None` dondurur.
-pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+fn app<R>(f: impl FnOnce(&mut App) -> R) -> R {
+    APP.with(|a| f(a.borrow_mut().as_mut().expect("app")))
 }
 
-impl App {
-    pub fn is_win11(&self) -> bool {
-        self.build >= 22000
-    }
-
-    fn refresh_taskbars(&mut self) {
-        let tbs = taskbar::find_taskbars();
-        if tbs != self.taskbars {
-            self.taskbars = tbs;
-            self.applied.retain(|(h, _)| self.taskbars.contains(h));
-            DIRTY.store(true, Ordering::Relaxed);
-        }
-    }
-
-    fn pick_state(&self, mon: HMONITOR) -> TbState {
-        let c = &self.cfg;
-        if c.state(TbState::Start).enabled && self.start_mon == Some(mon) {
-            TbState::Start
-        } else if c.state(TbState::Maximized).enabled && self.scan.maximized.contains(&mon) {
-            TbState::Maximized
-        } else if c.state(TbState::Visible).enabled
-            && (self.scan.visible.contains(&mon) || self.scan.maximized.contains(&mon))
-        {
-            TbState::Visible
-        } else {
-            TbState::Desktop
-        }
-    }
-
-    fn tick(&mut self) {
-        self.tick = self.tick.wrapping_add(1);
-        if !self.cfg.enabled {
-            return;
-        }
-        if self.taskbars.is_empty() || self.tick.is_multiple_of(40) {
-            self.refresh_taskbars();
-        }
-        if FG_CHANGED.swap(false, Ordering::Relaxed) {
-            self.start_mon = taskbar::start_menu_monitor(unsafe { GetForegroundWindow() });
-        }
-        if DIRTY.swap(false, Ordering::Relaxed) {
-            self.scan = taskbar::scan_windows();
-        }
-
-        let mut any_active = false;
-        for i in 0..self.taskbars.len() {
-            let tb = self.taskbars[i];
-            let st = self.pick_state(taskbar::monitor_of(tb));
-            let ap = self.cfg.state(st).ap;
-            let last = self.applied.iter().position(|(h, _)| *h == tb);
-            if ap.mode != Mode::Normal {
-                // Explorer efekti zaman zaman sifirlar; bu yuzden her tikte uygula.
-                taskbar::apply(tb, &ap);
-                any_active = true;
-                match last {
-                    Some(p) => self.applied[p].1 = Some(ap),
-                    None => self.applied.push((tb, Some(ap))),
-                }
-            } else if let Some(p) = last {
-                if self.applied[p].1.is_some() {
-                    taskbar::restore(tb);
-                    self.applied[p].1 = None;
-                }
-            }
-        }
-        self.update_xaml(any_active);
-    }
-
-    fn update_xaml(&mut self, any_active: bool) {
-        if !self.is_win11() {
-            self.xaml_status = XamlStatus::NotNeeded;
-            return;
-        }
-        let want = if self.cfg.enabled && self.cfg.xaml && any_active {
-            xaml::FLAG_FILL | if self.cfg.hide_stroke { xaml::FLAG_STROKE } else { 0 }
-        } else {
-            0
-        };
-        if self.xaml_sent == Some(want) {
-            return;
-        }
-        if xaml::send(want, 0x0000_0000) {
-            self.xaml_sent = Some(want);
-            self.xaml_status = XamlStatus::Injected;
-            return;
-        }
-        if want == 0 {
-            // Kopru yok, geri alinacak bir sey de yok.
-            self.xaml_sent = Some(0);
-            return;
-        }
-        // Kopru henuz yuklenmemis: yukle.
-        let retry_ok = match self.xaml_status {
-            XamlStatus::Idle | XamlStatus::NotNeeded => true,
-            XamlStatus::Failed(_) => {
-                self.xaml_attempts < 3 && self.tick.wrapping_sub(self.xaml_fail_tick) > 30_000 / self.timer_ms.max(1)
-            }
-            _ => false,
-        };
-        if retry_ok && !self.taskbars.is_empty() {
-            self.xaml_status = XamlStatus::Injecting;
-            self.xaml_attempts += 1;
-            xaml::inject_async(self.main, WM_APP_INJECTED);
-        }
-    }
-
-    pub fn restore_all(&mut self) {
-        for (h, ap) in self.applied.iter_mut() {
-            if ap.is_some() {
-                taskbar::restore(*h);
-                *ap = None;
-            }
-        }
-        if self.is_win11() && self.xaml_sent.is_some_and(|f| f != 0) {
-            xaml::send(0, 0);
-        }
-        self.xaml_sent = None;
-    }
-
-    /// Ayarlar degisti: uygula (ve istenirse kaydet).
-    pub fn config_changed(&mut self, save: bool) {
-        if save {
-            self.cfg.save();
-        }
-        DIRTY.store(true, Ordering::Relaxed);
-        if !self.cfg.enabled {
-            self.restore_all();
-            unsafe { KillTimer(self.main, TIMER_TICK) };
-            self.timer_ms = 0;
-        } else {
-            // Normal moda gecen gorev cubuklarinin geri yuklenmesi icin
-            // uygulanan durumu koru; sadece zamanlayiciyi guncelle.
-            if self.timer_ms != self.cfg.refresh_ms {
-                self.timer_ms = self.cfg.refresh_ms;
-                unsafe { SetTimer(self.main, TIMER_TICK, self.timer_ms, None) };
-            }
-            self.xaml_sent = None;
-            self.tick();
-        }
-        self.update_tray();
-    }
-
-    fn add_tray(&self) {
-        let mut nid = self.nid();
-        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
-    }
-
-    fn update_tray(&self) {
-        let mut nid = self.nid();
-        nid.uFlags = NIF_TIP;
-        unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
-    }
-
-    fn remove_tray(&self) {
-        let nid = self.nid();
-        unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
-    }
-
-    fn nid(&self) -> NOTIFYICONDATAW {
-        let mut nid: NOTIFYICONDATAW = unsafe { core::mem::zeroed() };
-        nid.cbSize = core::mem::size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = self.main;
-        nid.uID = 1;
-        nid.uCallbackMessage = WM_APP_TRAY;
-        nid.hIcon = app_icon(false);
-        let tip = if self.cfg.enabled { "RustTB — etkin" } else { "RustTB — devre dışı" };
-        for (i, c) in tip.encode_utf16().take(nid.szTip.len() - 1).enumerate() {
-            nid.szTip[i] = c;
-        }
-        nid
-    }
+pub fn cfg() -> Config {
+    app(|a| a.cfg.clone())
 }
 
-pub fn app_icon(large: bool) -> HICON {
-    unsafe {
-        let (cx, cy) = if large {
-            (GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON))
-        } else {
-            (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON))
-        };
-        LoadImageW(GetModuleHandleW(null()), 1 as _, IMAGE_ICON, cx, cy, LR_SHARED) as HICON
-    }
+pub fn link() -> Link {
+    app(|a| a.link)
 }
 
-unsafe extern "system" fn win_event(
-    _hook: HWINEVENTHOOK,
-    event: u32,
-    _hwnd: HWND,
-    id_object: i32,
-    id_child: i32,
-    _thread: u32,
-    _time: u32,
-) {
-    if event == EVENT_SYSTEM_FOREGROUND {
-        FG_CHANGED.store(true, Ordering::Relaxed);
-        DIRTY.store(true, Ordering::Relaxed);
-    } else if id_object == OBJID_WINDOW && id_child == CHILDID_SELF as i32 {
-        DIRTY.store(true, Ordering::Relaxed);
-    }
-}
-
-fn install_hooks() -> Vec<HWINEVENTHOOK> {
-    let ranges = [
-        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-        (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
-        (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
-        (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
-        (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
-    ];
-    ranges
-        .iter()
-        .map(|&(a, b)| unsafe {
-            SetWinEventHook(a, b, null_mut(), Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
-        })
-        .filter(|h| !h.is_null())
-        .collect()
-}
-
-fn show_tray_menu(hwnd: HWND) {
-    let enabled = with_app(|a| a.cfg.enabled).unwrap_or(true);
-    unsafe {
-        let m = CreatePopupMenu();
-        let s = wide("Ayarlar…");
-        AppendMenuW(m, MF_STRING, CMD_SETTINGS, s.as_ptr());
-        let s = wide("Etkin");
-        AppendMenuW(m, MF_STRING | if enabled { MF_CHECKED } else { MF_UNCHECKED }, CMD_TOGGLE, s.as_ptr());
-        AppendMenuW(m, MF_SEPARATOR, 0, null());
-        let s = wide("Explorer'ı yeniden başlat");
-        AppendMenuW(m, MF_STRING, CMD_RESTART, s.as_ptr());
-        AppendMenuW(m, MF_SEPARATOR, 0, null());
-        let s = wide("Çıkış");
-        AppendMenuW(m, MF_STRING, CMD_EXIT, s.as_ptr());
-        SetMenuDefaultItem(m, CMD_SETTINGS as u32, 0);
-
-        let mut pt = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut pt);
-        SetForegroundWindow(hwnd);
-        TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_RIGHTALIGN, pt.x, pt.y, 0, hwnd, null());
-        PostMessageW(hwnd, WM_NULL, 0, 0);
-        DestroyMenu(m);
-    }
-}
-
-pub fn restart_explorer() {
-    let main = with_app(|a| {
-        a.restore_all();
-        a.main
+/// Ayari degistirir; sahne hemen, stiller ve dosya kisa bir gecikmeyle guncellenir.
+pub fn change(f: impl FnOnce(&mut Config)) {
+    let (c, main) = app(|a| {
+        f(&mut a.cfg);
+        (a.cfg.clone(), a.main)
     });
-    taskbar::kill_explorer();
-    if let Some(main) = main {
-        // Windows genelde explorer'i kendisi yeniden baslatir; 4 sn sonra
-        // hala yoksa biz baslatiriz.
-        unsafe { SetTimer(main, TIMER_EXPLORER, 4000, None) };
+    overlay::update(&c);
+    unsafe {
+        SetTimer(main, T_RULES, 70, None);
+        SetTimer(main, T_SAVE, 800, None);
     }
 }
 
-pub fn toggle_enabled() {
-    with_app(|a| {
-        a.cfg.enabled = !a.cfg.enabled;
-        a.config_changed(true);
+pub fn data_dir() -> PathBuf {
+    let d = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("RustTB");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+fn config_path() -> PathBuf {
+    data_dir().join("config.ini")
+}
+
+fn save() {
+    let text = cfg().to_text();
+    // Yarida kalan yazma ayarlari bozmasin.
+    let tmp = data_dir().join("config.tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, config_path());
+    }
+}
+
+/// Kurallari Explorer'a gonderir ve sonucu kaydeder.
+fn send_rules() {
+    let (main, text) = app(|a| {
+        let on = a.cfg.on(Key::Enabled) && !a.native;
+        (a.main, if on { style::rules(&a.cfg) } else { String::new() })
+    });
+    // Gonderim sirasinda pencerelerimize ileti gelebilir; APP odunc alinmis olmamali.
+    let r = xaml::command(main, 1, &text);
+    app(|a| {
+        if let Some((m, ok)) = r {
+            a.link = Link::Ok(m, ok);
+        } else if matches!(a.link, Link::Ok(..)) {
+            a.link = Link::Waiting;
+        }
     });
     ui::refresh();
 }
 
-fn exit_app(hwnd: HWND) {
-    ui::close();
-    unsafe { DestroyWindow(hwnd) };
+fn link_tick() {
+    if xaml::bridges().is_empty() {
+        let main = app(|a| {
+            if matches!(a.link, Link::Ok(..)) {
+                a.link = Link::Waiting;
+            }
+            let go = !a.injecting && !taskbar::find_taskbars().is_empty();
+            a.injecting |= go;
+            a.settle = 6;
+            go.then_some(a.main)
+        });
+        if let Some(m) = main {
+            xaml::inject_async(m, WM_APP_INJECTED);
+        }
+        return;
+    }
+    let (main, settle) = app(|a| {
+        a.settle = a.settle.saturating_sub(1);
+        (a.main, a.settle)
+    });
+    if settle > 0 {
+        send_rules();
+    } else {
+        unsafe { SetTimer(main, T_LINK, 15_000, None) };
+    }
 }
 
-unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    match msg {
-        WM_TIMER => {
-            match wparam {
-                TIMER_TICK => {
-                    with_app(|a| a.tick());
-                }
-                TIMER_EXPLORER => {
-                    KillTimer(hwnd, TIMER_EXPLORER);
-                    if taskbar::find_taskbars().is_empty() {
-                        taskbar::start_explorer();
-                    }
-                }
-                TIMER_TRIM => {
-                    KillTimer(hwnd, TIMER_TRIM);
-                    util::trim_memory();
-                }
-                _ => {}
+// ---------------------------------------------------------------------------
+// Tepsi
+// ---------------------------------------------------------------------------
+
+fn tray_icon(main: HWND, add: bool) {
+    unsafe {
+        let mut n: NOTIFYICONDATAW = core::mem::zeroed();
+        n.cbSize = core::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        n.hWnd = main;
+        n.uID = 1;
+        if add {
+            n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            n.uCallbackMessage = WM_APP_TRAY;
+            n.hIcon = LoadIconW(GetModuleHandleW(null()), 1 as _);
+            for (d, s) in n.szTip.iter_mut().zip(wide("RustTB — görev çubuğu sahneleri")) {
+                *d = s;
             }
-            0
-        }
-        WM_APP_TRAY => {
-            match lparam as u32 {
-                WM_LBUTTONUP => ui::open(),
-                WM_RBUTTONUP | WM_CONTEXTMENU => show_tray_menu(hwnd),
-                _ => {}
-            }
-            0
-        }
-        WM_APP_SHOW => {
-            ui::open();
-            0
-        }
-        WM_APP_INJECTED => {
-            let hr = wparam as u32 as i32;
-            with_app(|a| {
-                if hr >= 0 {
-                    a.xaml_status = XamlStatus::Injected;
-                    a.xaml_attempts = 0;
-                } else {
-                    a.xaml_status = XamlStatus::Failed(hr);
-                    a.xaml_fail_tick = a.tick;
-                }
-                a.xaml_sent = None;
-            });
-            0
-        }
-        WM_COMMAND => {
-            match wparam & 0xFFFF {
-                CMD_SETTINGS => ui::open(),
-                CMD_TOGGLE => toggle_enabled(),
-                CMD_RESTART => restart_explorer(),
-                CMD_EXIT => exit_app(hwnd),
-                _ => {}
-            }
-            0
-        }
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
-            DIRTY.store(true, Ordering::Relaxed);
-            with_app(|a| a.refresh_taskbars());
-            DefWindowProcW(hwnd, msg, wparam, lparam)
-        }
-        WM_DESTROY => {
-            with_app(|a| {
-                a.restore_all();
-                a.remove_tray();
-                for h in a.hooks.drain(..) {
-                    UnhookWinEvent(h);
-                }
-            });
-            PostQuitMessage(0);
-            0
-        }
-        _ => {
-            let tc = with_app(|a| a.msg_taskbar_created).unwrap_or(0);
-            if tc != 0 && msg == tc {
-                // Explorer yeniden basladi.
-                with_app(|a| {
-                    a.taskbars.clear();
-                    a.applied.clear();
-                    a.xaml_sent = None;
-                    a.xaml_attempts = 0;
-                    if a.is_win11() {
-                        a.xaml_status = XamlStatus::Idle;
-                    }
-                    a.add_tray();
-                    a.refresh_taskbars();
-                });
-                DIRTY.store(true, Ordering::Relaxed);
-                return 0;
-            }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
+            Shell_NotifyIconW(NIM_ADD, &n);
+        } else {
+            Shell_NotifyIconW(NIM_DELETE, &n);
         }
     }
+}
+
+fn tray_menu(main: HWND) {
+    let on = cfg().on(Key::Enabled);
+    unsafe {
+        let m = CreatePopupMenu();
+        let sub = CreatePopupMenu();
+        for (i, p) in PRESETS.iter().enumerate() {
+            AppendMenuW(sub, MF_STRING, CMD_PRESET + i, wide(p.name).as_ptr());
+        }
+        AppendMenuW(m, MF_STRING, CMD_SETTINGS, wide("Ayarlar").as_ptr());
+        AppendMenuW(m, MF_POPUP, sub as usize, wide("Temalar").as_ptr());
+        AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { 0 }, CMD_TOGGLE, wide("Etkin").as_ptr());
+        AppendMenuW(m, MF_SEPARATOR, 0, null());
+        AppendMenuW(m, MF_STRING, CMD_EXIT, wide("Çıkış").as_ptr());
+        SetMenuDefaultItem(m, CMD_SETTINGS as u32, 0);
+        let mut p: POINT = core::mem::zeroed();
+        GetCursorPos(&mut p);
+        SetForegroundWindow(main);
+        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, main, null()) as usize;
+        DestroyMenu(m);
+        match cmd {
+            CMD_SETTINGS => ui::open(None),
+            CMD_TOGGLE => change(|c| c.set(Key::Enabled, !on as i32)),
+            CMD_EXIT => {
+                DestroyWindow(main);
+            }
+            n if n >= CMD_PRESET => change(|c| c.apply_look(&PRESETS[n - CMD_PRESET].config())),
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Komut satiri (ikinci kopya, komutlarini calisana iletir)
+// ---------------------------------------------------------------------------
+
+fn run_args(args: &[String]) {
+    let mut i = 0;
+    let next = |i: &mut usize| {
+        *i += 1;
+        args.get(*i).cloned().unwrap_or_default()
+    };
+    while i < args.len() {
+        match args[i].as_str() {
+            "--settings" => ui::open(next(&mut i).parse().ok()),
+            "--close-settings" => ui::close(),
+            "--load" => {
+                if let Ok(t) = std::fs::read_to_string(next(&mut i)) {
+                    change(|c| *c = Config::parse(&t));
+                }
+            }
+            "--preset" => {
+                let n: usize = next(&mut i).parse().unwrap_or(0);
+                if let Some(p) = PRESETS.get(n) {
+                    change(|c| c.apply_look(&p.config()));
+                }
+            }
+            "--set" => {
+                let v = next(&mut i);
+                change(|c| *c = Config::parse(&format!("{}\n{v}", c.to_text())));
+            }
+            "--status" => {
+                let _ = std::fs::write(next(&mut i), status());
+            }
+            "--exit" => unsafe {
+                PostMessageW(app(|a| a.main), WM_CLOSE, 0, 0);
+            },
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+fn status() -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (ws, private) = util::memory_mb();
+    let l = match link() {
+        Link::Waiting => "waiting".into(),
+        Link::Ok(m, ok) => format!("ok\nmatched={m}\napplied={ok}"),
+        Link::Failed(hr) => format!("failed\nhr={hr:08X}"),
+    };
+    format!(
+        "link={l}\nbars={}\nfps={}\naudio={}\nerror={}\nws={ws:.1}\nprivate={private:.1}\n",
+        overlay::BARS.load(Relaxed),
+        overlay::FPS.load(Relaxed),
+        overlay::AUDIO_ON.load(Relaxed),
+        overlay::error()
+    )
+}
+
+const SEP: char = '\u{1f}';
+
+/// Calisan kopya varsa argumanlari ona gonderir.
+fn forward(args: &[String]) -> bool {
+    let class = wide(MAIN_CLASS);
+    unsafe {
+        for _ in 0..50 {
+            let h = FindWindowW(class.as_ptr(), null());
+            if !h.is_null() {
+                let mut pid = 0;
+                GetWindowThreadProcessId(h, &mut pid);
+                AllowSetForegroundWindow(pid);
+                let s = args.join(&SEP.to_string());
+                let cd = COPYDATASTRUCT { dwData: 7, cbData: s.len() as u32, lpData: s.as_ptr() as *mut _ };
+                let mut r = 0;
+                SendMessageTimeoutW(h, WM_COPYDATA, 0, &cd as *const _ as LPARAM, SMTO_ABORTIFHUNG, 5000, &mut r);
+                return r == 1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    false
+}
+
+unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_COPYDATA => {
+            let cd = &*(l as *const COPYDATASTRUCT);
+            if cd.dwData != 7 || cd.lpData.is_null() {
+                return 0;
+            }
+            let b = core::slice::from_raw_parts(cd.lpData as *const u8, cd.cbData as usize);
+            let args: Vec<String> = String::from_utf8_lossy(b).split(SEP).map(str::to_string).collect();
+            run_args(&args);
+            return 1;
+        }
+        WM_APP_TRAY => match l as u32 {
+            WM_LBUTTONUP => ui::open(None),
+            WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(h),
+            _ => {}
+        },
+        WM_APP_INJECTED => {
+            let hr = w as u32 as i32;
+            app(|a| {
+                a.injecting = false;
+                if hr < 0 {
+                    a.link = Link::Failed(hr);
+                }
+            });
+            // Basarisizsa zamanlayici yeniden dener.
+            SetTimer(h, T_LINK, if hr < 0 { 5000 } else { 1000 }, None);
+            ui::refresh();
+        }
+        WM_APP_NATIVE => {
+            let n = w != 0;
+            if app(|a| core::mem::replace(&mut a.native, n) != n) {
+                send_rules();
+            }
+        }
+        WM_TIMER => match w {
+            T_LINK => link_tick(),
+            T_RULES => {
+                KillTimer(h, T_RULES);
+                send_rules();
+            }
+            T_SAVE => {
+                KillTimer(h, T_SAVE);
+                save();
+            }
+            T_TRIM => {
+                KillTimer(h, T_TRIM);
+                util::trim_memory();
+            }
+            _ => {}
+        },
+        WM_ENDSESSION if w != 0 => save(),
+        WM_CLOSE => {
+            DestroyWindow(h);
+        }
+        WM_DESTROY => {
+            ui::close();
+            save();
+            tray_icon(h, false);
+            xaml::command(null_mut(), 1, "");
+            PostQuitMessage(0);
+        }
+        _ => {
+            if msg != 0 && APP.with(|a| a.try_borrow().is_ok_and(|a| a.as_ref().is_some_and(|a| a.msg_created == msg))) {
+                // Explorer yeniden basladi.
+                tray_icon(h, true);
+                app(|a| {
+                    a.link = Link::Waiting;
+                    a.settle = 6;
+                });
+                SetTimer(h, T_LINK, 1500, None);
+                return 0;
+            }
+            return DefWindowProcW(h, msg, w, l);
+        }
+    }
+    0
+}
+
+/// Ayarlar kapaninca kullanilmayan sayfalari geri ver.
+pub fn trim_soon() {
+    unsafe { SetTimer(app(|a| a.main), T_TRIM, 1500, None) };
 }
 
 fn main() {
-    unsafe {
-        let mutex_name = wide("Local\\RustTB_SingleInstance");
-        let _mutex = CreateMutexW(null(), 1, mutex_name.as_ptr());
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            let cls = wide(MAIN_CLASS);
-            let other = FindWindowW(cls.as_ptr(), null());
-            if !other.is_null() {
-                PostMessageW(other, WM_APP_SHOW, 0, 0);
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Calisan kopyanin klasoru farkli olabilir; yollari mutlak yap.
+    for i in 1..args.len() {
+        if matches!(args[i - 1].as_str(), "--load" | "--status") {
+            if let Ok(p) = std::path::absolute(&args[i]) {
+                args[i] = p.to_string_lossy().into_owned();
             }
-            return;
-        }
-
-        CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
-        let icc = INITCOMMONCONTROLSEX {
-            dwSize: core::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_STANDARD_CLASSES | ICC_BAR_CLASSES,
-        };
-        InitCommonControlsEx(&icc);
-
-        let hinst = GetModuleHandleW(null());
-        let cls = wide(MAIN_CLASS);
-        let wc = WNDCLASSEXW {
-            cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: 0,
-            lpfnWndProc: Some(main_proc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: hinst,
-            hIcon: app_icon(true),
-            hCursor: null_mut(),
-            hbrBackground: null_mut(),
-            lpszMenuName: null(),
-            lpszClassName: cls.as_ptr(),
-            hIconSm: app_icon(false),
-        };
-        RegisterClassExW(&wc);
-        ui::register_class();
-
-        // TaskbarCreated yayinini alabilmek icin gizli ust duzey pencere
-        // (mesaj-only pencereler yayin almaz).
-        let main = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            cls.as_ptr(),
-            cls.as_ptr(),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            null_mut(),
-            null_mut(),
-            hinst,
-            null(),
-        );
-        if main.is_null() {
-            return;
-        }
-
-        let first_run = !Config::exists();
-        let cfg = Config::load();
-        if first_run {
-            cfg.save();
-        }
-        let tc = wide("TaskbarCreated");
-        let build = util::windows_build();
-        let app = App {
-            timer_ms: 0,
-            cfg,
-            main,
-            settings: null_mut(),
-            build,
-            taskbars: Vec::new(),
-            applied: Vec::new(),
-            scan: Default::default(),
-            start_mon: None,
-            xaml_sent: None,
-            xaml_status: if build >= 22000 { XamlStatus::Idle } else { XamlStatus::NotNeeded },
-            xaml_attempts: 0,
-            xaml_fail_tick: 0,
-            tick: 0,
-            msg_taskbar_created: RegisterWindowMessageW(tc.as_ptr()),
-            hooks: install_hooks(),
-        };
-        APP.with(|a| *a.borrow_mut() = Some(app));
-
-        with_app(|a| {
-            a.add_tray();
-            a.refresh_taskbars();
-            a.config_changed(false);
-        });
-
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        if first_run || args.iter().any(|a| a == "--settings" || a == "/settings") {
-            ui::open();
-        } else {
-            SetTimer(main, TIMER_TRIM, 3000, None);
-        }
-
-        let mut msg: MSG = core::mem::zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if ui::is_dialog_message(&mut msg) {
-                continue;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
         }
     }
-}
+    unsafe {
+        let name = wide("RustTB_Tek_Kopya2");
+        let _mutex = CreateMutexW(null(), 0, name.as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if args.is_empty() {
+                args = vec!["--settings".into()];
+            }
+            let ok = forward(&args);
+            std::process::exit(!ok as i32);
+        }
+        if args.iter().any(|a| matches!(a.as_str(), "--exit" | "--status")) {
+            std::process::exit(1); // calisan kopya yok
+        }
+        if util::windows_build() < 22000 {
+            util::message_box(null_mut(), "RustTB 2, Windows 11 görev çubuğu için yapılmıştır. Bu sürümde çalışmaz.", "RustTB", MB_ICONWARNING);
+            return;
+        }
+        let hinst = GetModuleHandleW(null());
+        let class = wide(MAIN_CLASS);
+        let mut wc: WNDCLASSEXW = core::mem::zeroed();
+        wc.cbSize = core::mem::size_of::<WNDCLASSEXW>() as u32;
+        wc.lpfnWndProc = Some(wndproc);
+        wc.hInstance = hinst;
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassExW(&wc);
+        let msg_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
 
-/// Ayarlar penceresi kapandiktan sonra RAM'i bosalt.
-pub fn schedule_trim() {
-    with_app(|a| unsafe {
-        SetTimer(a.main, TIMER_TRIM, 1500, None);
-    });
+        let text = std::fs::read_to_string(config_path());
+        let first_run = text.is_err();
+        let cfg = text.map(|t| Config::parse(&t)).unwrap_or_default();
+        APP.with(|a| {
+            *a.borrow_mut() =
+                Some(App { cfg: cfg.clone(), main: null_mut(), link: Link::Waiting, injecting: false, settle: 6, native: false, msg_created })
+        });
+        let main = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), wide("RustTB").as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
+        app(|a| a.main = main);
+        // Yonetici olarak calisirken de Explorer ve ikinci kopya ulasabilsin.
+        ChangeWindowMessageFilterEx(main, msg_created, MSGFLT_ALLOW, null_mut());
+        ChangeWindowMessageFilterEx(main, WM_COPYDATA, MSGFLT_ALLOW, null_mut());
+
+        tray_icon(main, true);
+        let painter = overlay::start(main);
+        overlay::update(&cfg);
+        link_tick();
+        SetTimer(main, T_LINK, 1500, None);
+        SetTimer(main, T_TRIM, 6000, None);
+        if first_run {
+            save();
+        }
+        if first_run || !args.iter().any(|a| a == "--tray") {
+            ui::open(None);
+        }
+        run_args(&args);
+
+        let mut m: MSG = core::mem::zeroed();
+        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        overlay::stop();
+        let _ = painter.join();
+    }
 }

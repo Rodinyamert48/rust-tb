@@ -49,3 +49,45 @@ function Shot-Bar($name) {
   $r = Get-Rect (Get-Tray)
   $b = Get-Shot $r.L $r.T ($r.R - $r.L) ($r.B - $r.T); Out-Shot $name $b; $b.Dispose()
 }
+
+# --- Uctan uca test yardimcilari ---
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class T {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
+}
+"@
+$script:Exe = "$PWD\RustTB.exe"; $script:Fail = 0
+function Check($name, $ok, $info = "") {
+  if (!$ok) { $script:Fail++ }
+  Write-Host ("@@T {0} {1} {2}" -f $(if ($ok) { "GECTI" } else { "KALDI" }), $name, $info)
+}
+function App([string[]]$a) { Start-Process $Exe -ArgumentList $a -Wait }
+function Status {
+  Remove-Item st.txt -ea 0; App "--status", "st.txt"
+  $h = @{}; Get-Content st.txt -ea 0 | % { $k, $v = $_ -split '=', 2; $h[$k] = $v }; $h
+}
+function Wait-Link($sec = 30) {
+  $t = Get-Date
+  while (((Get-Date) - $t).TotalSeconds -lt $sec) { $s = Status; if ($s.link -eq 'ok' -and [int]$s.applied -gt 0) { break }; Start-Sleep -m 500 }
+  Write-Host ("baglanti: {0} {1}/{2} ({3:n1} sn)" -f $s.link, $s.applied, $s.matched, ((Get-Date) - $t).TotalSeconds); $s
+}
+function Set-Theme([string[]]$lines, $wait = 900) { Set-Content t.rusttb $lines -Encoding utf8; App "--load", "t.rusttb"; Start-Sleep -m $wait }
+# Cubukta oransal bolgenin ortalama rengi
+function Avg($x0, $x1, $y0 = 0.1, $y1 = 0.9) {
+  $r = Get-Rect (Get-Tray); $w = $r.R - $r.L; $h = $r.B - $r.T
+  $b = Get-Shot ([int]($r.L + $w * $x0)) ([int]($r.T + $h * $y0)) ([int]($w * ($x1 - $x0))) ([int]($h * ($y1 - $y0)))
+  $s = 0, 0, 0; $n = 0
+  for ($y = 0; $y -lt $b.Height; $y += 3) { for ($x = 0; $x -lt $b.Width; $x += 3) { $c = $b.GetPixel($x, $y); $s[0] += $c.R; $s[1] += $c.G; $s[2] += $c.B; $n++ } }
+  $b.Dispose(); , @([int]($s[0] / $n), [int]($s[1] / $n), [int]($s[2] / $n))
+}
+function Near($a, $b, $tol = 14) { ([Math]::Abs($a[0] - $b[0]) -le $tol) -and ([Math]::Abs($a[1] - $b[1]) -le $tol) -and ([Math]::Abs($a[2] - $b[2]) -le $tol) }
+function Bar-Hash { $r = Get-Rect (Get-Tray); $b = Get-Shot $r.L $r.T 200 ($r.B - $r.T); $ms = New-Object IO.MemoryStream; $b.Save($ms, [Drawing.Imaging.ImageFormat]::Bmp); $b.Dispose(); [BitConverter]::ToString([Security.Cryptography.MD5]::HashData($ms.ToArray())) }
+function Prep {
+  $v = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"; "OS: $($v.ProductName) $($v.CurrentBuildNumber).$($v.UBR)"
+  Get-Process | ? Name -match 'WWAHost|OOBE|CloudExperience|WebExperience' | Stop-Process -Force -ea 0
+  Get-Process WindowsTerminal, conhost -ea 0 | % { [W]::ShowWindow($_.MainWindowHandle, 6) } | Out-Null
+  [T]::SetCursorPos(500, 200) | Out-Null; Start-Sleep 2
+}
+function Finish { Write-Host "@@SONUC basarisiz=$Fail"; if ($Fail) { exit 1 } }

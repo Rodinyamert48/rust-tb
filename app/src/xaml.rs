@@ -13,7 +13,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::util::wide;
 
-/// rusttb-xaml/src/lib.rs icindeki CLSID ile ayni.
+/// xaml/src/lib.rs icindeki CLSID ile ayni.
 const CLSID_RUSTTB_TAP: GUID = GUID::from_u128(0x7d2c1f4e_8a3b_4c6d_9e21_5f0a7b3c9d20);
 const BRIDGE_CLASS: &str = "RustTB_Bridge2";
 
@@ -40,7 +40,7 @@ pub fn bridges() -> Vec<HWND> {
 
 /// Kopruye komut gonderir; her kopru icin donus degerlerini toplar
 /// (kurallar icin: ust 16 bit eslesen, alt 16 bit basarili).
-pub fn command(code: usize, text: &str) -> Option<(u32, u32)> {
+pub fn command(owner: HWND, code: usize, text: &str) -> Option<(u32, u32)> {
     let b = bridges();
     if b.is_empty() {
         return None;
@@ -49,7 +49,7 @@ pub fn command(code: usize, text: &str) -> Option<(u32, u32)> {
     let (mut m, mut ok) = (0, 0);
     for h in b {
         let mut r = 0usize;
-        unsafe { SendMessageTimeoutW(h, WM_COPYDATA, 0, &cd as *const _ as LPARAM, SMTO_ABORTIFHUNG, 2000, &mut r) };
+        unsafe { SendMessageTimeoutW(h, WM_COPYDATA, owner as WPARAM, &cd as *const _ as LPARAM, SMTO_ABORTIFHUNG, 2000, &mut r) };
         m += (r >> 16) as u32;
         ok += (r & 0xFFFF) as u32;
     }

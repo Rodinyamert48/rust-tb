@@ -93,7 +93,7 @@ impl Fx<'_> {
                 let ray = 0.65 + 0.35 * noise(u * 3.5 + w, t * 0.6);
                 let k = if y > base { (-(y - base) * 7.0).exp() } else { (-(base - y) * 2.0).exp() };
                 let glow = 0.55 + 0.45 * (u * 0.31 - t * 0.17).sin();
-                (k * ray * glow * lerp(0.5, 1.25, d), duo(0.5 + 0.5 * (u * 0.2 + t * 0.13).sin() + (0.5 - y) * 0.5))
+                (k * ray * glow * lerp(0.7, 1.9, d), duo(0.5 + 0.5 * (u * 0.2 + t * 0.13).sin() + (0.5 - y) * 0.5))
             }
             // Dalgalar
             3 => {

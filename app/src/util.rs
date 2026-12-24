@@ -1,6 +1,6 @@
 //! Kucuk yardimcilar: genis dizeler, kayit defteri, surum bilgisi.
 
-use core::ptr::{null, null_mut};
+use core::ptr::null_mut;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Registry::*;
 
@@ -126,8 +126,8 @@ pub fn trim_memory() {
     }
 }
 
-/// Calisma kumesi (MB).
-pub fn working_set_mb() -> f32 {
+/// Calisma kumesi ve ozel bellek (MB).
+pub fn memory_mb() -> (f32, f32) {
     use windows_sys::Win32::System::ProcessStatus::*;
     let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { core::mem::zeroed() };
     pmc.cb = core::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
@@ -138,7 +138,7 @@ pub fn working_set_mb() -> f32 {
             pmc.cb,
         );
     }
-    pmc.WorkingSetSize as f32 / (1024.0 * 1024.0)
+    (pmc.WorkingSetSize as f32 / 1048576.0, pmc.PagefileUsage as f32 / 1048576.0)
 }
 
 pub fn message_box(owner: HWND, text: &str, title: &str, flags: u32) -> i32 {
@@ -146,6 +146,3 @@ pub fn message_box(owner: HWND, text: &str, title: &str, flags: u32) -> i32 {
     let c = wide(title);
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(owner, t.as_ptr(), c.as_ptr(), flags) }
 }
-
-#[allow(dead_code)]
-pub const NULL_STR: *const u16 = null();
