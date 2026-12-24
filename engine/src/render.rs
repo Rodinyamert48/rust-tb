@@ -161,6 +161,9 @@ fn draw_image(cv: &mut Canvas, f: &Frame, c: &Config, t: f32, bright: f32) {
     let k = (bright * 256.0) as u32;
     let step = (65536.0 / sx) as i64;
     let total = (f.w as i64) << 16;
+    if sx > 1.05 || sy > 1.05 {
+        return enlarge(cv, f, (sx, sy), (ox, oy), wrap, k);
+    }
     for y in 0..cv.h {
         let v = (y as f32 + 0.5 - oy) / sy;
         if v < 0.0 || v >= fh {
@@ -180,6 +183,35 @@ fn draw_image(cv: &mut Canvas, f: &Frame, c: &Config, t: f32, bright: f32) {
             if wrap && u >= total {
                 u %= total;
             }
+        }
+    }
+}
+
+/// Kucuk resmi/GIF'i cift dogrusal ornekleyerek buyutur.
+fn enlarge(cv: &mut Canvas, f: &Frame, (sx, sy): (f32, f32), (ox, oy): (f32, f32), wrap: bool, k: u32) {
+    let (fw, fh) = (f.w as f32, f.h as f32);
+    for y in 0..cv.h {
+        let v = (y as f32 + 0.5 - oy) / sy;
+        if v < 0.0 || v >= fh {
+            continue;
+        }
+        let v = (v - 0.5).max(0.0);
+        let (y0, ty) = (v as usize, (v.fract() * 256.0) as u32);
+        let y1 = (y0 + 1).min(f.h - 1);
+        for (x, p) in cv.row(y).iter_mut().enumerate() {
+            let mut u = (x as f32 + 0.5 - ox) / sx;
+            if wrap {
+                u = u.rem_euclid(fw);
+            }
+            if u < 0.0 || u >= fw {
+                continue;
+            }
+            let u = if wrap { (u - 0.5).rem_euclid(fw) } else { (u - 0.5).max(0.0) };
+            let (x0, tx) = ((u as usize).min(f.w - 1), (u.fract() * 256.0) as u32);
+            let x1 = if x0 + 1 < f.w { x0 + 1 } else if wrap { 0 } else { x0 };
+            let at = |x: usize, y: usize| f.px[y * f.w + x];
+            let s = lerp_px(lerp_px(at(x0, y0), at(x1, y0), tx), lerp_px(at(x0, y1), at(x1, y1), tx), ty);
+            *p = if k == 256 { s } else { gain(s, k) };
         }
     }
 }

@@ -32,8 +32,8 @@ Stop-Process -Name RustTB -Force; Start-Sleep 5; $c = Avg 0.06 0.14; Shot-Bar "3
 Start-Process $Exe "--tray"; $s = Wait-Link; Start-Sleep 2; $c = Avg 0.06 0.14; Check "yeniden baslayinca ayar korunmus" (Near $c $red) "$c"
 # Explorer yeniden baslar
 $old = Get-Tray; Get-Process explorer | Stop-Process -Force; Start-Sleep 4; if ((Get-Tray) -eq 0) { Start-Process explorer }
-$t = Get-Date; do { Start-Sleep 1; $c = Avg 0.06 0.14 } while (!(Near $c $red) -and ((Get-Date) - $t).TotalSeconds -lt 40)
-Shot-Full "40-explorer"; $s = Status; Check "explorer yeniden baslayinca geri gelir" ((Near $c $red) -and $s.link -eq 'ok') "$c $($s.link) $([int]((Get-Date)-$t).TotalSeconds) sn"
+$t = Get-Date; do { Start-Sleep 1; Kill-Oobe; $c = Avg 0.06 0.14 } while (!(Near $c $red) -and ((Get-Date) - $t).TotalSeconds -lt 50)
+Shot-Full "40-explorer"; $s = Status; Check "explorer yeniden baslayinca geri gelir" ((Near $c $red) -and $s.link -eq 'ok') "$c $($s.link) $($s.hr) $([int]((Get-Date)-$t).TotalSeconds) sn"
 Check "explorer ayakta" (@(Get-Process explorer -ea 0).Count -ge 1)
 # Cokme kaydi
 $ev = Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000; StartTime=(Get-Date).AddMinutes(-10)} -ea 0 | ? Message -match 'explorer|RustTB'

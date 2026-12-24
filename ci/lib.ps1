@@ -90,4 +90,7 @@ function Prep {
   Get-Process WindowsTerminal, conhost -ea 0 | % { [W]::ShowWindow($_.MainWindowHandle, 6) } | Out-Null
   [T]::SetCursorPos(500, 200) | Out-Null; Start-Sleep 2
 }
+function Kill-Oobe { Get-Process | ? Name -match 'WWAHost|OOBE|CloudExperience|WebExperience' | Stop-Process -Force -ea 0 }
+function Wait-Error($sec = 20) { $t = Get-Date; do { Start-Sleep -m 300; $e = (Status).error } while (!$e -and ((Get-Date) - $t).TotalSeconds -lt $sec); $e }
+function Dump-Log($name) { App "--dump", "$name.txt"; Write-Host "@@LOG $name"; Get-Content "$name.txt" | Select-String "make |create |hr=[89a-f]" | select -Last 25 | % { Write-Host $_.Line } }
 function Finish { Write-Host "@@SONUC basarisiz=$Fail"; if ($Fail) { exit 1 } }

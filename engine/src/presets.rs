@@ -8,7 +8,7 @@ pub struct Preset {
 }
 
 pub const PRESETS: &[Preset] = &[
-    Preset { name: "Kutup Gecesi", set: &[(Scene, 2)] },
+    Preset { name: "Kutup Gecesi", set: &[(Scene, 2), (TextOn, 1), (SearchClear, 1)] },
     Preset {
         name: "Saf Cam",
         set: &[(Scene, 0), (Glass, 1)],

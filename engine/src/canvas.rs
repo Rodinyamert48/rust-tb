@@ -69,7 +69,7 @@ pub fn over(dst: u32, src: u32) -> u32 {
 }
 
 #[inline]
-fn lerp_px(a: u32, b: u32, t: u32) -> u32 {
+pub fn lerp_px(a: u32, b: u32, t: u32) -> u32 {
     scale(a, 256 - t).wrapping_add(scale(b, t))
 }
 

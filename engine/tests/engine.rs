@@ -87,11 +87,12 @@ fn image_fit_modes() {
     };
     for fit in [0, 2] {
         let p = go(fit, 0, 0.0);
-        assert_eq!((p[24 * 400 + 5], p[24 * 400 + 395]), (0xFFFF_0000, 0xFF00_00FF), "fit {fit}");
+        let near = |a: u32, b: u32| [24, 16, 8, 0].iter().all(|s| ((a >> s) & 255).abs_diff((b >> s) & 255) < 5);
+        assert!(near(p[24 * 400 + 5], 0xFFFF_0000) && near(p[24 * 400 + 395], 0xFF00_00FF), "fit {fit}");
     }
     let p = go(1, 0, 0.0); // sigdir: 96 px genis, ortada
-    assert_eq!((p[24 * 400 + 5], p[24 * 400 + 160]), (0, 0xFFFF_0000));
-    assert!(go(3, 0, 0.0).iter().all(|x| x >> 24 == 255));
+    assert!(p[24 * 400 + 5] == 0 && (p[24 * 400 + 160] >> 16) & 255 > 250);
+    assert!(go(3, 0, 0.0).iter().all(|x| x >> 24 >= 250));
     assert_ne!(go(3, 40, 0.0), go(3, 40, 0.3));
 }
 

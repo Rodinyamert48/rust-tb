@@ -76,6 +76,12 @@ impl Mode {
     }
 }
 
+/// Arka planda acilan medya.
+struct Opened(Source, Result<Media, String>);
+// SAFETY: Tum is parcaciklari ayni COM apartmaninda (MTA) calisir ve medya
+// ayni anda yalnizca tek is parcacigi tarafindan kullanilir.
+unsafe impl Send for Opened {}
+
 struct Bar {
     tray: HWND,
     win: HWND,
@@ -296,6 +302,7 @@ unsafe fn run(main: HWND) {
     }
 
     let clock = Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel::<Opened>();
     let mut r = Renderer::default();
     let mut bars: Vec<Bar> = Vec::new();
     let mut c = Config::default();
@@ -326,15 +333,29 @@ unsafe fn run(main: HWND) {
         let active = bars.iter().any(|b| b.mode == Mode::Run);
 
         // Medya
+        while let Ok(Opened(src, r)) = rx.try_recv() {
+            // Bu arada baska dosya secildiyse sonuc atilir.
+            if let Some(m) = media.as_mut().filter(|m| m.0 == src) {
+                *ERROR.lock().unwrap() = r.as_ref().err().cloned().unwrap_or_default();
+                m.1 = r.ok();
+                bars.iter_mut().for_each(|b| b.dirty = true);
+            }
+        }
         if c.on(Key::Enabled) && c.kind() == Kind::Media {
             if let Some(b) = bars.iter().max_by_key(|b| b.size().0) {
                 let (_, _, w, h) = render::inner(&c, b.size().0, b.size().1, b.dpi);
                 let src = Source::of(&c, w, h);
                 if media.as_ref().is_none_or(|m| m.0 != src) && w > 4 {
-                    drop(media.take()); // eskisini once birak
-                    let res = Media::open(&src, now);
-                    *ERROR.lock().unwrap() = res.as_ref().err().cloned().unwrap_or_default();
-                    media = Some((src, res.ok()));
+                    // Acilis saniyeler surebilir (ag surucusu, ilk video); cizim beklemesin.
+                    ERROR.lock().unwrap().clear();
+                    media = Some((src.clone(), None));
+                    let tx = tx.clone();
+                    std::thread::spawn(move || {
+                        CoInitializeEx(null(), COINIT_MULTITHREADED as u32);
+                        let r = Media::open(&src, now);
+                        let _ = tx.send(Opened(src, r));
+                        wake(WM_WAKE);
+                    });
                 }
             }
         } else if media.take().is_some() || (c.kind() != Kind::Media && !ERROR.lock().unwrap().is_empty()) {

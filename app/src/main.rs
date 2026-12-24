@@ -248,6 +248,10 @@ fn run_args(args: &[String]) {
             "--status" => {
                 let _ = std::fs::write(next(&mut i), status());
             }
+            // Sorun bildirmek icin: gorev cubugunun ic yapisi ve kural gunlugu.
+            "--dump" => {
+                xaml::command(null_mut(), 2, &next(&mut i));
+            }
             "--exit" => unsafe {
                 PostMessageW(app(|a| a.main), WM_CLOSE, 0, 0);
             },
@@ -386,7 +390,7 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Calisan kopyanin klasoru farkli olabilir; yollari mutlak yap.
     for i in 1..args.len() {
-        if matches!(args[i - 1].as_str(), "--load" | "--status") {
+        if matches!(args[i - 1].as_str(), "--load" | "--status" | "--dump") {
             if let Ok(p) = std::path::absolute(&args[i]) {
                 args[i] = p.to_string_lossy().into_owned();
             }
@@ -421,7 +425,7 @@ fn main() {
 
         let text = std::fs::read_to_string(config_path());
         let first_run = text.is_err();
-        let cfg = text.map(|t| Config::parse(&t)).unwrap_or_default();
+        let cfg = text.map(|t| Config::parse(&t)).unwrap_or_else(|_| PRESETS[0].config());
         APP.with(|a| {
             *a.borrow_mut() =
                 Some(App { cfg: cfg.clone(), main: null_mut(), link: Link::Waiting, injecting: false, settle: 6, native: false, msg_created })

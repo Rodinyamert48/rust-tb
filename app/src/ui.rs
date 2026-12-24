@@ -343,7 +343,7 @@ fn rows(page: usize, c: &Config) -> Vec<Row> {
             if c.on(BtnFill) {
                 v.extend([Color(BtnColor, "Zemin rengi"), Slider(BtnAlpha, "Zemin opaklığı", "%")]);
             }
-            v.push(Toggle(SearchClear, "Saydam arama kutusu", "Arama kutusunun zeminini saydamlaştırır"));
+            v.push(Toggle(SearchClear, "Koyu saydam arama kutusu", "Koyu sahnelerde arama kutusunu okunur yapar"));
             v.extend([Head("Çalışan uygulama göstergesi"), Toggle(IndOn, "Özel gösterge", "Simgenin altındaki çizgi")]);
             if c.on(IndOn) {
                 v.extend([

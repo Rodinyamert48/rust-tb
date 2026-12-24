@@ -70,13 +70,13 @@ pub fn rules(c: &Config) -> String {
         add(sel, "RadiusY", format!("{}", c.get(IndHeight) as f32 / 2.0));
     }
     if c.on(SearchClear) {
-        let sel = "SearchUx.SearchUI.SearchBoxButton > Border#BackgroundElement";
-        add(sel, "Background", "#1EFFFFFF".into());
-        add(sel, "BorderThickness", "0".into());
+        let sel = "SearchUx.SearchUI.SearchBoxButton";
+        // Zemin ve yaziyi gorsel durumlar surekli yeniden yazar; temasini
+        // koyuya cevirmek ikisini birden saydam/beyaz yapar.
+        add(sel, "RequestedTheme", "Dark".into());
     }
     if c.on(TextOn) {
         add("SystemTray.AdaptiveTextBlock > TextBlock#InnerTextBlock", "Foreground", solid(TextColor));
-        add("SearchUx.SearchUI.SearchBoxButton > TextBlock#SearchBoxTextBlock", "Foreground", solid(TextColor));
     }
     for t in ["TimeInnerTextBlock", "DateInnerTextBlock"] {
         let sel = format!("{CLOCK}TextBlock#{t}");
@@ -108,7 +108,9 @@ pub fn rules(c: &Config) -> String {
     }
     if c.get(MarginX) > 0 {
         // Sistem alani dok'un icinde kalsin.
-        add("SystemTray.SystemTrayFrame > Grid#SystemTrayFrameGrid", "Margin", format!("0,0,{},0", c.get(MarginX) + c.get(Radius) / 3));
+        let m = c.get(MarginX) + c.get(Radius) / 3;
+        add("SystemTray.SystemTrayFrame > *#SystemTrayFrameGrid", "Margin", format!("0,0,{m},0"));
+        add("Taskbar.AugmentedEntryPointButton", "Margin", format!("{m},0,0,0"));
     }
     s
 }

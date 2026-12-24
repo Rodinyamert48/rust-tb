@@ -775,7 +775,9 @@ unsafe fn chain(svc: Svc, v: &IVisualTreeService2Vtbl, h: InstanceHandle, mut f:
 }
 
 unsafe fn create(svc: Svc, v: &IVisualTreeService2Vtbl, ty: &str, val: &str) -> Result<InstanceHandle, HRESULT> {
-    let (bty, bval) = (SysAllocString(wide(ty).as_ptr()), SysAllocString(wide(val).as_ptr()));
+    let bty = SysAllocString(wide(ty).as_ptr());
+    // Deger almayan turlerde (orn. AcrylicBrush) metin NULL olmali.
+    let bval = if val.is_empty() { null() } else { SysAllocString(wide(val).as_ptr()) };
     let mut inst: InstanceHandle = 0;
     let hr = (v.create_instance)(svc, bty, bval, &mut inst);
     SysFreeString(bty);
