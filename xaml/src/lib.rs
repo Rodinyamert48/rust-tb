@@ -593,10 +593,9 @@ impl State {
     /// Gorsel durumlar `~` kurallarinin degerini geri yazabilir; tazele.
     unsafe fn refresh(&self) {
         let Some((svc, v)) = service() else { return };
-        for ((h, idx), a) in self.applied.iter().filter(|(_, a)| a.val.starts_with('~')) {
-            if (v.set_property)(svc, *h, a.inst, *idx) >= 0 {
-                (v.clear_property)(svc, *h, *idx);
-            }
+        // Firca tanitcisi artik gecersiz olabilir; yeniden yazmadan temizle.
+        for ((h, idx), _) in self.applied.iter().filter(|(_, a)| a.val.starts_with('~')) {
+            (v.clear_property)(svc, *h, *idx);
         }
     }
 

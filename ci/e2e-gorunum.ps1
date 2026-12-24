@@ -29,8 +29,11 @@ Set-Theme "scene=11","color2=#101020","icon_size=32","icon_gap=10","button_radiu
 $s = Status; Shot-Bar "40-simgeler"; Check "simge ayarlari" ($s.matched -eq $s.applied) "$($s.applied)/$($s.matched)"
 Set-Theme "scene=11","color2=#101020","text=1","text_color=#FFFF00","clock_size=18","clock_font=2","clock_bold=1","hide_date=1" 1500
 $s = Status; Shot-Bar "41-saat"; Check "saat ayarlari" ($s.matched -eq $s.applied) "$($s.applied)/$($s.matched)"
-Set-Theme "scene=11","color2=#101020","hide_quick=1","hide_clock=1","hide_tray=1","hide_chevron=1","search_clear=1","text=1","text_color=#00FF00" 3500; Shot-Bar "43-arama"
-$r = Get-Rect (Get-Tray); $b = Get-Shot $r.L $r.T ($r.R - $r.L) 48; $n = 0; for ($x = 0; $x -lt $b.Width; $x++) { for ($y = 8; $y -lt 40; $y++) { $p = $b.GetPixel($x, $y); if ($p.G -gt 170 -and $p.R -lt 90 -and $p.B -lt 110) { $n++ } } }; $b.Dispose(); Check "arama yazisi rengi" ($n -gt 25) "$n piksel"
+function Yesil { $r = Get-Rect (Get-Tray); $b = Get-Shot $r.L $r.T ($r.R - $r.L) 48; $n = 0; for ($x = 0; $x -lt $b.Width; $x += 1) { for ($y = 14; $y -lt 34; $y++) { $p = $b.GetPixel($x, $y); if ($p.G -gt 170 -and $p.R -lt 90 -and $p.B -lt 110) { $n++ } } }; $b.Dispose(); $n }
+# Windows kutuyu daraltip acinca yaziyi yeniden boyar; gecis birkac kez denenir.
+$h = "scene=11","color2=#101020","hide_quick=1","hide_clock=1","hide_tray=1","hide_chevron=1"
+$ns = 1..5 | % { Set-Theme "scene=11","color2=#101020","icon_size=32","icon_gap=10","text=1" 1300; Set-Theme ($h + "search_clear=1","text=1","text_color=#00FF00") 3500; Yesil; if ($_ -eq 1) { Shot-Bar "43-arama" | Out-Null } }
+Shot-Bar "44-arama"; Check "arama yazisi rengi (5 gecis)" (!($ns | ? { $_ -le 60 })) "$ns piksel"
 Set-Theme "scene=11","color2=#101020","hide_chevron=1","hide_tray=1","hide_quick=1","hide_clock=1" 1500
 $s = Status; Shot-Bar "42-gizle"; Check "gizleme" ($s.matched -eq $s.applied) "$($s.applied)/$($s.matched)"
 0..11 | % { App "--preset", "$_"; Start-Sleep -m 1100; Shot-Bar ("50-tema{0:d2}" -f $_) }
