@@ -1,0 +1,5 @@
+[package]
+name = "rusttb-engine"
+version = "2.0.0"
+edition = "2021"
+description = "RustTB sahne motoru: efektler, sekil, ayarlar (platformdan bagimsiz)"

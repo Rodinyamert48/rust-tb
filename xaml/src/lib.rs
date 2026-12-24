@@ -3,7 +3,7 @@
 //! `InitializeXamlDiagnosticsEx` ile yuklenir, gorev cubugunun gorsel agacini
 //! izler ve ana uygulamanin gonderdigi kurallari (secici -> ozellik = deger)
 //! uygular. Iletisim WM_COPYDATA ile `RustTB_Bridge2` mesaj penceresinden:
-//!   1: kurallar (UTF-8, satir basina `secici \t ozellik \t tur \t deger`)
+//!   1: kurallar (UTF-8, satir basina `secici \t ozellik \t deger`)
 //!      donus: (eslesen << 16) | basarili
 //!   2: agaci dosyaya yaz (veri = dosya yolu)
 //!   3: ozellikleri dosyaya ekle (veri = `dosya \t secici`)
@@ -379,7 +379,6 @@ struct Rule {
     /// Son parca ogenin kendisi, oncekiler sirayla atalaridir.
     sel: Vec<Part>,
     prop: String,
-    ty: String,
     val: String,
 }
 
@@ -399,7 +398,6 @@ fn parse_rules(s: &str) -> Vec<Rule> {
             Some(Rule {
                 sel: parse_sel(f.next()?),
                 prop: f.next()?.into(),
-                ty: f.next()?.into(),
                 val: f.next()?.into(),
             })
         })
@@ -413,6 +411,7 @@ fn part_ok(p: &Part, n: &Node) -> bool {
 /// Bizim yazdigimiz deger; `orig` varsa eski yerel deger.
 struct Applied {
     val: String,
+    inst: InstanceHandle,
     orig: Option<InstanceHandle>,
 }
 
@@ -421,6 +420,8 @@ struct State {
     nodes: HashMap<InstanceHandle, Node>,
     rules: Vec<Rule>,
     applied: HashMap<(InstanceHandle, u32), Applied>,
+    /// (oge turu, ozellik) -> (dizin, deger turu)
+    index: HashMap<(String, String), Option<(u32, String)>>,
     log: String,
 }
 
@@ -544,36 +545,62 @@ impl State {
         let _ = writeln!(self.log, "revert {:x}/{} orig={:?} hr={:08x}", k.0, k.1, a.orig, hr);
     }
 
-    unsafe fn apply(&mut self, h: InstanceHandle, r: &Rule) -> Option<u32> {
+    /// `GetPropertyIndex` kisa adlari kabul etmez (E_INVALIDARG); dizini
+    /// ozellik listesinden adla buluyoruz ve tur basina onbellekliyoruz.
+    unsafe fn lookup(&mut self, h: InstanceHandle, prop: &str) -> Option<(u32, String)> {
+        let key = (self.nodes.get(&h)?.ty.clone(), prop.to_string());
+        if let Some(r) = self.index.get(&key) {
+            return r.clone();
+        }
         let (svc, v) = service()?;
-        let mut idx = 0u32;
-        let hr = (v.get_property_index)(svc, h, wide(&r.prop).as_ptr(), &mut idx);
-        if hr < 0 {
-            let _ = writeln!(self.log, "index {} hr={hr:08x}", r.prop);
-            return None;
+        let mut found = None;
+        let ok = chain(svc, v, h, |_, p| {
+            if found.is_none() && bstr(p.property_name) == prop {
+                found = Some((p.index, bstr(p.type_name)));
+            }
+        });
+        if found.is_none() {
+            let _ = writeln!(self.log, "yok: {}.{prop} (liste={ok})", key.0);
         }
-        if self.applied.get(&(h, idx)).is_some_and(|a| a.val == r.val) {
-            return Some(idx);
+        if ok {
+            self.index.insert(key, found.clone());
         }
-        let (bty, bval) = (SysAllocString(wide(&r.ty).as_ptr()), SysAllocString(wide(&r.val).as_ptr()));
+        found
+    }
+
+    unsafe fn apply(&mut self, h: InstanceHandle, r: &Rule) -> Option<u32> {
+        let (idx, ty) = self.lookup(h, &r.prop)?;
+        let (svc, v) = service()?;
+        let k = (h, idx);
+        let mut cur: InstanceHandle = 0;
+        let known = self.applied.get(&k).map(|a| (a.inst, a.orig, a.val == r.val));
+        if let Some((inst, _, same)) = known {
+            // Explorer (tema degisimi vb.) degeri geri yazmis olabilir.
+            let hr = (v.get_property)(svc, h, idx, &mut cur);
+            if same && (hr < 0 || cur == inst || !ty.ends_with("Brush")) {
+                return Some(idx);
+            }
+        }
+        let ty = if ty.ends_with(".Brush") { "Windows.UI.Xaml.Media.SolidColorBrush" } else { &ty };
+        let (bty, bval) = (SysAllocString(wide(ty).as_ptr()), SysAllocString(wide(&r.val).as_ptr()));
         let mut inst: InstanceHandle = 0;
         let hr = (v.create_instance)(svc, bty, bval, &mut inst);
         SysFreeString(bty);
         SysFreeString(bval);
         if hr < 0 {
-            let _ = writeln!(self.log, "create {}={} hr={hr:08x}", r.ty, r.val);
+            let _ = writeln!(self.log, "create {ty}={} hr={hr:08x}", r.val);
             return None;
         }
-        let orig = match self.applied.get(&(h, idx)) {
-            Some(a) => a.orig,
-            None => local_value(svc, v, h, idx),
+        let orig = match known {
+            Some((old, orig, _)) if cur == 0 || cur == old => orig,
+            _ => local_value(svc, v, h, idx),
         };
         let hr = (v.set_property)(svc, h, inst, idx);
         let _ = writeln!(self.log, "set {:x} {}={} hr={hr:08x} orig={orig:?}", h, r.prop, r.val);
         if hr < 0 {
             return None;
         }
-        self.applied.insert((h, idx), Applied { val: r.val.clone(), orig });
+        self.applied.insert(k, Applied { val: r.val.clone(), inst, orig });
         Some(idx)
     }
 
@@ -634,11 +661,11 @@ fn append(path: &str, s: &str) {
 
 type Svc = *mut c_void;
 
-unsafe fn chain(svc: Svc, v: &IVisualTreeService2Vtbl, h: InstanceHandle, mut f: impl FnMut(&[PropertyChainSource], &PropertyChainValue)) {
+unsafe fn chain(svc: Svc, v: &IVisualTreeService2Vtbl, h: InstanceHandle, mut f: impl FnMut(&[PropertyChainSource], &PropertyChainValue)) -> bool {
     let (mut ns, mut np) = (0u32, 0u32);
     let (mut s, mut p) = (null_mut(), null_mut());
     if (v.get_property_values_chain)(svc, h, &mut ns, &mut s, &mut np, &mut p) < 0 || s.is_null() || p.is_null() {
-        return;
+        return false;
     }
     let src = core::slice::from_raw_parts(s, ns as usize);
     for x in core::slice::from_raw_parts(p, np as usize) {
@@ -654,6 +681,7 @@ unsafe fn chain(svc: Svc, v: &IVisualTreeService2Vtbl, h: InstanceHandle, mut f:
     }
     CoTaskMemFree(s as _);
     CoTaskMemFree(p as _);
+    true
 }
 
 /// Ozelligin yerel (kodla/XAML'de yazilmis) degeri varsa tutamacini dondurur.
