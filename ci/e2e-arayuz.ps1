@@ -6,7 +6,7 @@ Add-Type 'using System;using System.Runtime.InteropServices;public class C{[Stru
 function Origin { $p = New-Object C+P; [C]::ClientToScreen((Win), [ref]$p) | Out-Null; $p.X, $p.Y }
 Start-Process $Exe; Start-Sleep 4
 Check "ilk calistirmada ayarlar aciliyor" ((Win) -ne 0)
-$s = Wait-Link; [Windows.Forms.SendKeys]::SendWait("{ESC}"); Start-Sleep 1; [W]::SetForegroundWindow((Win)) | Out-Null; Start-Sleep 1; Check "ayarlar hala acik" ((Win) -ne 0); Shot-Full "00-ilk"
+$s = Wait-Link; if ([W]::GetForegroundWindow() -ne (Win)) { [Windows.Forms.SendKeys]::SendWait("{ESC}") }; Start-Sleep 1; [W]::SetForegroundWindow((Win)) | Out-Null; Start-Sleep 1; Check "ayarlar hala acik" ((Win) -ne 0); Shot-Full "00-ilk"
 0..5 | % { App "--settings", "$_"; Start-Sleep -m 700; Shot-Full "0$($_+1)-sayfa$_" }
 App "--settings", "0"; Start-Sleep -m 500
 $r = Get-Rect (Win); Write-Host "pencere $($r.L),$($r.T) $($r.R-$r.L)x$($r.B-$r.T)"

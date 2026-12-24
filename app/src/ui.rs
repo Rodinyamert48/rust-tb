@@ -238,7 +238,7 @@ fn bgr(c: u32) -> u32 {
 }
 
 const OFF_ON: &[&str] = &["Kapalı", "Açık"];
-const WHEN: &[&str] = &["Oynat", "Duraklat", "Sahneyi gizle", "Windows görünümü"];
+const WHEN: &[&str] = &["Oynat", "Duraklat", "Gizle", "Varsayılan"];
 
 fn rows(page: usize, c: &Config) -> Vec<Row> {
     use Row::*;
@@ -375,7 +375,7 @@ fn rows(page: usize, c: &Config) -> Vec<Row> {
             Seg(OnMax, "Pencere ekranı kaplayınca", WHEN),
             Seg(OnBattery, "Pildeyken", WHEN),
             Slider(Fps, "Kare hızı", " fps"),
-            Note("Tam ekran oyun ve videolarda sahne her zaman durur."),
+            Note("“Varsayılan”, Windows'un kendi görünümüne döner. Tam ekran oyun ve videolarda sahne her zaman durur."),
             Head("Windows ayarları"),
             Tweak(tweaks::Tweak::Startup, "Windows ile başlat", OFF_ON),
             Tweak(tweaks::Tweak::Alignment, "Hizalama", &["Sol", "Orta"]),

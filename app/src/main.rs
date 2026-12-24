@@ -252,6 +252,12 @@ fn run_args(args: &[String]) {
             "--dump" => {
                 xaml::command(null_mut(), 2, &next(&mut i));
             }
+            // Gelistirme: ham XAML kurallarini dener.
+            "--rules" => {
+                if let Ok(t) = std::fs::read_to_string(next(&mut i)) {
+                    xaml::command(app(|a| a.main), 1, t.trim_start_matches('\u{feff}'));
+                }
+            }
             "--exit" => unsafe {
                 PostMessageW(app(|a| a.main), WM_CLOSE, 0, 0);
             },
@@ -390,7 +396,7 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Calisan kopyanin klasoru farkli olabilir; yollari mutlak yap.
     for i in 1..args.len() {
-        if matches!(args[i - 1].as_str(), "--load" | "--status" | "--dump") {
+        if matches!(args[i - 1].as_str(), "--load" | "--status" | "--dump" | "--rules") {
             if let Ok(p) = std::path::absolute(&args[i]) {
                 args[i] = p.to_string_lossy().into_owned();
             }
