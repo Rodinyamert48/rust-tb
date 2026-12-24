@@ -590,6 +590,16 @@ impl State {
         (matched, ok)
     }
 
+    /// Gorsel durumlar `~` kurallarinin degerini geri yazabilir; tazele.
+    unsafe fn refresh(&self) {
+        let Some((svc, v)) = service() else { return };
+        for ((h, idx), a) in self.applied.iter().filter(|(_, a)| a.val.starts_with('~')) {
+            if (v.set_property)(svc, *h, a.inst, *idx) >= 0 {
+                (v.clear_property)(svc, *h, *idx);
+            }
+        }
+    }
+
     unsafe fn revert(&mut self, k: (InstanceHandle, u32)) {
         let (Some(a), Some((svc, v))) = (self.applied.remove(&k), service()) else { return };
         let mut hr = match a.orig.as_ref().and_then(|o| o.handle()) {
@@ -839,14 +849,19 @@ unsafe extern "system" fn bridge_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
     if msg == WM_TIMER {
         // Uygulama coktu/sonlandirildi: gorev cubugunu eski haline dondur.
         let app = OWNER.with(|o| o.get());
-        if IsWindow(app) == 0 {
+        let gone = IsWindow(app) == 0;
+        if gone {
             KillTimer(hwnd, 1);
-            STATE.with(|s| {
-                if let Ok(mut st) = s.try_borrow_mut() {
-                    st.set_rules(Vec::new());
-                }
-            });
         }
+        STATE.with(|s| {
+            if let Ok(mut st) = s.try_borrow_mut() {
+                if gone {
+                    st.set_rules(Vec::new());
+                } else {
+                    st.refresh();
+                }
+            }
+        });
         return 0;
     }
     if msg != WM_PROCESS && msg != WM_COPYDATA {
